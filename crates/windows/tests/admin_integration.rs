@@ -646,6 +646,7 @@ fn test_admin_create_directory_with_permissions() {
 
     let entry = DirEntry {
         path: target.to_string_lossy().to_string(),
+        preserve_on_uninstall: false,
         permissions: vec![DirPermission {
             identity: "Users".to_string(),
             access: "read".to_string(),

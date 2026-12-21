@@ -10,6 +10,7 @@ pub use types::*;
 pub use validate::{split_registry_key, validate_config};
 
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Config {
     pub package: PackageConfig,
     #[serde(default)]
@@ -88,5 +89,48 @@ version = "0.1.0"
     fn test_parse_invalid_toml() {
         let result = Config::from_toml("not valid toml [[[");
         assert!(result.is_err());
+    }
+
+    /// As an outto from before the section or the key meets a newer manifest.
+    #[test]
+    fn unknown_sections_and_keys_are_errors() {
+        let package = "[package]\nid = \"com.test\"\nname = \"T\"\nversion = \"0.1.0\"\n";
+        for (what, toml) in [
+            ("retired", format!("{package}[[retired]]\nname = \"x\"\n")),
+            ("colour", format!("{package}colour = \"red\"\n")),
+            (
+                "bundle",
+                format!("{package}[[files]]\nsource = \"a\"\ndest = \"b\"\nbundle = true\n"),
+            ),
+            (
+                "mesage",
+                format!(
+                    "{package}[[uninstall.refuse_while]]\nregistry_key = \"HKLM\\\\X\"\nmesage = \"m\"\n"
+                ),
+            ),
+        ] {
+            let error = Config::from_toml(&toml).unwrap_err().to_string();
+            assert!(
+                error.contains(&format!("unknown field `{what}`")),
+                "{error}"
+            );
+        }
+    }
+
+    /// A key nobody reads would make an installer that is wrong without a
+    /// word: every section says no to those it doesn't know.
+    #[test]
+    fn every_section_refuses_unknown_keys() {
+        let sources = [include_str!("mod.rs"), include_str!("types.rs")].concat();
+        let mut sections = 0;
+        for (i, _) in sources.match_indices("\npub struct ") {
+            let attributes = sources[..i].rsplit("\n\n").next().unwrap();
+            if attributes.contains("Deserialize") {
+                sections += 1;
+                let name = sources[i + 12..].split([' ', '<']).next().unwrap();
+                assert!(attributes.contains("deny_unknown_fields"), "{name}");
+            }
+        }
+        assert!(sections > 10, "{sections}");
     }
 }

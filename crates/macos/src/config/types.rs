@@ -129,6 +129,7 @@ pub enum RunPhase {
 // --- Sections ---
 
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PackageConfig {
     pub id: String,
     pub name: String,
@@ -147,6 +148,7 @@ pub struct PackageConfig {
 }
 
 #[derive(Debug, Clone, Deserialize, Default)]
+#[serde(deny_unknown_fields)]
 pub struct LoggingConfig {
     #[serde(default)]
     pub enabled: bool,
@@ -154,6 +156,7 @@ pub struct LoggingConfig {
 }
 
 #[derive(Debug, Clone, Deserialize, Default)]
+#[serde(deny_unknown_fields)]
 pub struct UpgradeConfig {
     #[serde(default)]
     pub policy: UpgradePolicy,
@@ -162,6 +165,7 @@ pub struct UpgradeConfig {
 }
 
 #[derive(Debug, Clone, Deserialize, Default)]
+#[serde(deny_unknown_fields)]
 pub struct UninstallConfig {
     pub display_icon: Option<String>,
     #[serde(default)]
@@ -173,6 +177,7 @@ pub struct UninstallConfig {
 }
 
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PrivilegesConfig {
     #[serde(default)]
     pub required: RequiredPrivileges,
@@ -194,6 +199,7 @@ fn default_true() -> bool {
 }
 
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ComponentEntry {
     pub name: String,
     pub display_name: Option<String>,
@@ -208,6 +214,7 @@ pub struct ComponentEntry {
 }
 
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct FileEntry {
     pub source: String,
     pub dest: String,
@@ -245,12 +252,14 @@ pub struct FileEntry {
 }
 
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct DirEntry {
     pub path: String,
     /// POSIX octal permissions, e.g. `"755"`. If absent, uses the umask default.
     pub permissions: Option<String>,
     /// `owner:group`, e.g. `"root:wheel"`. Setting this triggers elevation.
     pub owner: Option<String>,
+    /// Leave the folder when the package is uninstalled, even an empty one.
     #[serde(default)]
     pub preserve_on_uninstall: bool,
     pub component: Option<String>,
@@ -258,6 +267,7 @@ pub struct DirEntry {
 }
 
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SymlinkEntry {
     /// Source path the symlink points to.
     pub target: String,
@@ -270,6 +280,7 @@ pub struct SymlinkEntry {
 }
 
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PlistEntry {
     pub path: String,
     #[serde(default)]
@@ -280,6 +291,7 @@ pub struct PlistEntry {
 }
 
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PlistValue {
     /// Dotted key path for nested dicts, e.g. `"Window.Size.Width"`.
     pub key: String,
@@ -289,6 +301,7 @@ pub struct PlistValue {
 }
 
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct LaunchdEntry {
     pub label: String,
     #[serde(default)]
@@ -322,6 +335,7 @@ pub struct LaunchdEntry {
 }
 
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct AssociationEntry {
     /// Path to the `.app` bundle whose Info.plist declares the associations.
     pub app_path: String,
@@ -332,6 +346,7 @@ pub struct AssociationEntry {
 }
 
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct FontEntry {
     pub source: String,
     #[serde(default)]
@@ -340,6 +355,7 @@ pub struct FontEntry {
 }
 
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct EnvironmentEntry {
     pub name: String,
     pub value: String,
@@ -355,6 +371,7 @@ fn default_shells() -> Vec<Shell> {
 }
 
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PrerequisiteCheck {
     pub file: Option<String>,
     pub command: Option<String>,
@@ -362,6 +379,7 @@ pub struct PrerequisiteCheck {
 }
 
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PrerequisiteEntry {
     pub name: String,
     pub check: PrerequisiteCheck,
@@ -373,6 +391,7 @@ pub struct PrerequisiteEntry {
 }
 
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct RunEntry {
     pub phase: RunPhase,
     pub command: String,
@@ -425,6 +444,7 @@ pub struct RetireLaunchdEntry {
 }
 
 #[derive(Debug, Clone, Deserialize, Default, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct InstallCleanup {
     #[serde(default)]
     pub uninstall_ids: Vec<String>,

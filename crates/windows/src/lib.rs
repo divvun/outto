@@ -253,6 +253,19 @@ pub fn install(
                 inherit_kept(&mut install_manifest, old);
                 inherit_created(&mut install_manifest, old);
             }
+            let kept: Vec<PathBuf> = std::iter::zip(&config.dirs, &declared_dirs)
+                .filter(|(dir, _)| dir.preserve_on_uninstall)
+                .map(|(_, path)| path.clone())
+                .collect();
+            outto_core::manifest::keep_directories(
+                &mut install_manifest.actions,
+                &kept,
+                true,
+                |a| match a {
+                    WindowsAction::DirectoryCreated { path } => Some(path.as_path()),
+                    _ => None,
+                },
+            );
             let backups = take_backups(&mut install_manifest);
             install_manifest.save()?;
             for backup in &backups {

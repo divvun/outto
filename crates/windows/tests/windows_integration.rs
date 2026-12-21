@@ -980,6 +980,7 @@ fn test_create_directory_basic() {
 
     let entry = DirEntry {
         path: target.to_string_lossy().to_string(),
+        preserve_on_uninstall: false,
         permissions: vec![],
         component: None,
         attribs: None,
@@ -1009,6 +1010,7 @@ fn test_create_directory_already_exists() {
 
     let entry = DirEntry {
         path: base.to_string_lossy().to_string(),
+        preserve_on_uninstall: false,
         permissions: vec![],
         component: None,
         attribs: None,

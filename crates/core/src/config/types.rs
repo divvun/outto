@@ -243,6 +243,7 @@ pub enum ShowWindow {
 // --- Config section structs ---
 
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PackageConfig {
     pub id: String,
     pub name: String,
@@ -276,6 +277,7 @@ pub struct PackageConfig {
 }
 
 #[derive(Debug, Clone, Deserialize, Default)]
+#[serde(deny_unknown_fields)]
 pub struct LoggingConfig {
     #[serde(default)]
     pub enabled: bool,
@@ -283,6 +285,7 @@ pub struct LoggingConfig {
 }
 
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct RebootConfig {
     #[serde(default)]
     pub policy: RebootPolicy,
@@ -304,6 +307,7 @@ fn default_true() -> bool {
 }
 
 #[derive(Debug, Clone, Deserialize, Default)]
+#[serde(deny_unknown_fields)]
 pub struct UninstallConfig {
     pub display_icon: Option<String>,
     #[serde(default)]
@@ -320,6 +324,7 @@ pub struct UninstallConfig {
 
 /// `[[uninstall.refuse_while]]`: the uninstaller refuses while this holds.
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct UninstallRefusal {
     /// A registry key, `HKLM\...`, `HKCU\...` or `HKCR\...`. A `*`
     /// segment matches any subkey, so `...\Profiles\*\*` holds while any
@@ -330,6 +335,7 @@ pub struct UninstallRefusal {
 }
 
 #[derive(Debug, Clone, Deserialize, Default)]
+#[serde(deny_unknown_fields)]
 pub struct UpgradeConfig {
     #[serde(default)]
     pub policy: UpgradePolicy,
@@ -352,6 +358,7 @@ pub struct UpgradeConfig {
 /// `[upgrade.installed_version]`: a registry value naming the installed
 /// version.
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct InstalledVersionProbe {
     /// `HKLM\...`, `HKCU\...` or `HKCR\...`.
     pub registry_key: String,
@@ -362,6 +369,7 @@ pub struct InstalledVersionProbe {
 }
 
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ComponentEntry {
     pub name: String,
     pub display_name: Option<String>,
@@ -376,6 +384,7 @@ pub struct ComponentEntry {
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct FileAttribs {
     #[serde(default)]
     pub readonly: bool,
@@ -388,6 +397,7 @@ pub struct FileAttribs {
 }
 
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct FileEntry {
     pub source: String,
     pub dest: String,
@@ -435,22 +445,28 @@ pub struct FileEntry {
 }
 
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct DirPermission {
     pub identity: String,
     pub access: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct DirEntry {
     pub path: String,
     #[serde(default)]
     pub permissions: Vec<DirPermission>,
+    /// Leave the directory when the package is uninstalled, even an empty one.
+    #[serde(default)]
+    pub preserve_on_uninstall: bool,
     pub component: Option<String>,
     pub attribs: Option<FileAttribs>,
     pub arch: Option<Architecture>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct RegistryValue {
     pub name: String,
     #[serde(rename = "type")]
@@ -459,6 +475,7 @@ pub struct RegistryValue {
 }
 
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct RegistryEntry {
     pub root: RegistryRoot,
     pub key: String,
@@ -473,6 +490,7 @@ pub struct RegistryEntry {
 }
 
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ShortcutEntry {
     pub name: String,
     pub target: String,
@@ -506,6 +524,7 @@ impl ShortcutEntry {
 }
 
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct EnvironmentEntry {
     pub name: String,
     pub value: String,
@@ -516,6 +535,7 @@ pub struct EnvironmentEntry {
 }
 
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ServiceEntry {
     pub name: String,
     pub display_name: Option<String>,
@@ -531,6 +551,7 @@ pub struct ServiceEntry {
 }
 
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct AssociationEntry {
     pub extension: String,
     pub prog_id: String,
@@ -541,6 +562,7 @@ pub struct AssociationEntry {
 }
 
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PrerequisiteCheck {
     pub registry: Option<String>,
     pub value: Option<String>,
@@ -550,6 +572,7 @@ pub struct PrerequisiteCheck {
 }
 
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PrerequisiteEntry {
     pub name: String,
     pub check: PrerequisiteCheck,
@@ -561,6 +584,7 @@ pub struct PrerequisiteEntry {
 }
 
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct RunEntry {
     pub phase: RunPhase,
     pub command: String,
@@ -581,6 +605,7 @@ pub struct RunEntry {
 }
 
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct FontEntry {
     pub source: String,
     pub component: Option<String>,
@@ -599,6 +624,7 @@ pub enum ComHost {
 }
 
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ComEntry {
     pub file: String,
     pub action: ComAction,
@@ -619,6 +645,7 @@ pub struct ComEntry {
 /// The install does not fail because of it. Entries are retired in the
 /// order they are listed, each in the order of [`RetireEntry::steps`].
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct RetireEntry {
     /// For the log, such as `"Pahkat Service"`.
     pub name: String,
@@ -695,6 +722,7 @@ pub fn retire_steps(entries: &[RetireEntry]) -> Vec<(&RetireEntry, RetireStep<'_
 // --- Install cleanup (pre-install phase) ---
 
 #[derive(Debug, Clone, Deserialize, Default)]
+#[serde(deny_unknown_fields)]
 pub struct InstallCleanup {
     #[serde(default)]
     pub uninstall_ids: Vec<String>,
@@ -705,6 +733,7 @@ pub struct InstallCleanup {
 }
 
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CleanupRegistryEntry {
     pub root: RegistryRoot,
     pub key: String,

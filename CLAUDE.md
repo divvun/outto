@@ -74,6 +74,8 @@ The two platforms have **separate** schemas, in separate files:
 - **`outto.toml`**: Windows schema. Has `[[registry]]`, `[[shortcuts]]`, `[[services]]`, `[[com]]`, `[[associations]]`, `[[fonts]]`, `[[environment]]`, `[reboot]`, etc. Defined in `outto_core::config`.
 - **`outto.macos.toml`**: macOS schema. Has `[[launchd]]`, `[[plist]]`, `[[symlinks]]`, `[[fonts]]` (simpler), `[[environment]]` (shell rc blocks), `[[associations]]` (lsregister wrapper), `[privileges]`, `[[retire]]` (one entry per product another installer left: its paths, pkg receipts and launchd jobs, removed after a successful install, never rolled back; `actions/retire.rs`). Defined in `outto_macos::config`.
 
+Every struct in both schemas has `#[serde(deny_unknown_fields)]`, which a test checks: an outto that doesn't know a key must say so. A key that is parsed but not acted on is a gap to list in the README.
+
 Common sections on both: `[package]`, `[[files]]`, `[[dirs]]`, `[[run]]`, `[[prerequisites]]`, `[[components]]`, `[upgrade]`, `[uninstall]`, `[logging]`.
 
 ### macOS path variables

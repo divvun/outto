@@ -280,11 +280,22 @@ A `.pkg` is for one architecture, that of the `outto-gui` the CLI finds beside i
 | `[[components]]` | Optional/required component groups; each entry may set `component = "foo"` |
 | `[upgrade]` | `policy = "overwrite" \| "side_by_side" \| "fail"`; `downgrade = "refuse"` with an optional `[upgrade.installed_version]` registry probe; `prune`, directories emptied of everything the install did not record, and removed once nothing in them is |
 | `[[retire]]` | Other installs to remove once the install has succeeded: an Inno Setup install by AppId, services, programs, shortcuts and registry keys (see above) |
-| `[uninstall]` | Display icon, whether to remove `#{app}` on uninstall, extra dirs; `[[uninstall.refuse_while]]` registry keys (with `*` segments) that make the uninstaller refuse, exiting 2 |
+| `[uninstall]` | Display icon; `[[uninstall.refuse_while]]` registry keys (with `*` segments) that make the uninstaller refuse, exiting 2 |
 | `[reboot]` | `never` / `if_needed` / `always`, Restart Manager integration (see **Files held by running apps**) |
-| `[logging]` | Install log path |
+| `[logging]` | Not read yet (see **Known gaps**) |
 
 See `outto.toml` in the repo root for the manifest used to package outto itself.
+
+outto refuses a manifest with a section or key it does not know, for its platform, rather than ignore it, so an outto older than the manifest says so instead of making an installer without what it asks for. outto before December 2026 ignores them: compare `outto --version` where the installers are built.
+
+## Known gaps
+
+- Fonts, on both systems, and on macOS a file or link target that a `[[symlinks]]` entry replaces, are written over with no backup, so a failed install does not bring the old one back.
+- On Windows, a failure after the files are in place, while the manifest, the uninstaller or the Add/Remove Programs entry is written, is reported but not rolled back.
+- These keys are accepted, but nothing reads them yet:
+  - both: `logging.*` (use `/LOG`), `upgrade.preserve`, `uninstall.remove_app_dir`, `uninstall.extra_dirs`, `uninstall.extra_files`, and `exclusive` in `[[components]]`. The install directory goes with the package once it is empty, whatever `remove_app_dir` says.
+  - Windows: `package.min_version`, `package.close_applications`, `package.disable_dir_page`, `codesign` in `[[files]]`, `dont_create_key` and `arch` in `[[registry]]`, `hotkey`, `app_user_model_id`, `icon_index`, `run_maximized` and `arch` in `[[shortcuts]]`, `on_uninstall` in `[[services]]`, `arch` in `[[run]]`, and `download_url` in `[[prerequisites]]`.
+  - macOS: `uninstall.display_icon`, `codesign` in `[[files]]`, `on_uninstall` in `[[launchd]]`, `uninstall` in `[[plist]]`, and `arch` everywhere.
 
 ## Building from source
 

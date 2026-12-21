@@ -585,6 +585,28 @@ fn dirs_in_a_bundle_apply_to_the_new_one() {
     mac.assert_nothing_left();
 }
 
+/// An empty folder goes with the package unless its entry says to keep it, and
+/// with a failed install even then.
+#[test]
+fn preserve_on_uninstall_keeps_a_folder() {
+    let mac = Mac::new();
+    let (kept, gone) = (mac.root.join("kept"), mac.root.join("gone"));
+    let dirs = format!(
+        "[[dirs]]\npath = \"{}\"\npreserve_on_uninstall = true\n\n[[dirs]]\npath = \"{}\"\n",
+        kept.display(),
+        gone.display()
+    );
+    assert!(
+        mac.install("1.0.0", "", &format!("{dirs}\n{FAIL}"))
+            .is_err()
+    );
+    assert!(!kept.exists() && !gone.exists());
+    mac.install("1.0.0", "", &dirs).unwrap();
+    mac.install("2.0.0", "", &dirs).unwrap();
+    mac.uninstall().unwrap();
+    assert!(kept.exists() && !gone.exists());
+}
+
 /// A package that installed a folder's files one by one and then the folder
 /// as a bundle, and the other way round, removes none of its own new files.
 #[test]

@@ -60,6 +60,21 @@ pub fn order_directories_last_to_undo<A>(
     *actions = dirs;
 }
 
+/// Drop the creation records of the directories in `kept`, `[[dirs]]` entries
+/// with `preserve_on_uninstall`, so that uninstall leaves them even when they
+/// are empty. Only for the record of an install that has succeeded: a failed
+/// one still undoes them.
+pub fn keep_directories<A>(
+    actions: &mut Vec<A>,
+    kept: &[PathBuf],
+    windows: bool,
+    dir_path: impl Fn(&A) -> Option<&Path>,
+) {
+    let key = |p: &Path| orphans::path_key(p, None, windows);
+    let kept: Vec<String> = kept.iter().map(|p| key(p)).collect();
+    actions.retain(|a| dir_path(a).is_none_or(|p| !kept.contains(&key(p))));
+}
+
 /// A `before_uninstall` or `after_uninstall` command with every variable
 /// already expanded, so the uninstaller needs neither the config nor a
 /// resolver to run it.

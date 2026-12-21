@@ -188,6 +188,16 @@ pub fn install(
             inherit_kept(&mut record, old);
             inherit_from_previous(&mut record, old);
         }
+        let kept = config
+            .dirs
+            .iter()
+            .filter(|dir| dir.preserve_on_uninstall)
+            .map(|dir| resolver.resolve_path(&dir.path))
+            .collect::<InstallerResult<Vec<_>>>()?;
+        outto_core::manifest::keep_directories(&mut record.actions, &kept, false, |a| match a {
+            MacosAction::DirectoryCreated { path } => Some(path.as_path()),
+            _ => None,
+        });
         let backups = take_backups(&mut record);
         let receipt = detect::Receipt {
             package_id: config.package.id.clone(),

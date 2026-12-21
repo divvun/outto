@@ -13,6 +13,7 @@ pub use types::*;
 /// vs. launchd/plist/symlinks/bundles) and trying to merge them into one
 /// schema made every section feel awkward.
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Config {
     pub package: PackageConfig,
 
@@ -303,6 +304,44 @@ overwrite = "always"
             let err = Config::from_toml(&toml(true)).unwrap_err().to_string();
             assert!(err.contains("files[0]"), "{err}");
         }
+    }
+
+    /// As an outto from before the section or the key meets a newer manifest.
+    #[test]
+    fn unknown_sections_and_keys_are_errors() {
+        for (what, toml) in [
+            ("retired", "[[retired]]\nname = \"x\"\n"),
+            (
+                "show",
+                "[[run]]\nphase = \"after_install\"\ncommand = \"/a\"\nshow = \"hidden\"\n",
+            ),
+            ("registry", "[[registry]]\nroot = \"hklm\"\nkey = \"X\"\n"),
+        ] {
+            let error = Config::from_toml(&format!("{}\n{toml}", minimal()))
+                .unwrap_err()
+                .to_string();
+            assert!(
+                error.contains(&format!("unknown field `{what}`")),
+                "{error}"
+            );
+        }
+    }
+
+    /// A key nobody reads would make an installer that is wrong without a
+    /// word: every section says no to those it doesn't know.
+    #[test]
+    fn every_section_refuses_unknown_keys() {
+        let sources = [include_str!("mod.rs"), include_str!("types.rs")].concat();
+        let mut sections = 0;
+        for (i, _) in sources.match_indices("\npub struct ") {
+            let attributes = sources[..i].rsplit("\n\n").next().unwrap();
+            if attributes.contains("Deserialize") {
+                sections += 1;
+                let name = sources[i + 12..].split([' ', '<']).next().unwrap();
+                assert!(attributes.contains("deny_unknown_fields"), "{name}");
+            }
+        }
+        assert!(sections > 10, "{sections}");
     }
 
     #[test]
