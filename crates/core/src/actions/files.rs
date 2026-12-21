@@ -232,10 +232,10 @@ where
     let outcome = match copy_or_defer(source, dest, unlocker, callbacks) {
         Ok(outcome) => outcome,
         Err(e) => {
-            // Nothing recorded the backup, so rollback would leave it behind.
-            if let Some(backup) = &backup {
-                let _ = fs::remove_file(backup);
-            }
+            // Nothing is recorded yet, so rollback would neither put the old
+            // file back, which a copy that ran out of space has overwritten,
+            // nor remove the backup.
+            put_back(dest, backup.as_deref());
             return Err(e);
         }
     };
@@ -254,6 +254,16 @@ where
         });
         return Ok(());
     }
+
+    // Before anything below can fail, so that rollback undoes the copy.
+    manifest.record(CoreAction::FileCopied {
+        dest: normalize_path(dest),
+        backup,
+        preserve_on_uninstall: entry.preserve_on_uninstall,
+        uninst_remove_readonly: entry.uninst_remove_readonly,
+        uninst_restart_delete: entry.uninst_restart_delete,
+        restart_replace: entry.restart_replace,
+    });
 
     #[cfg(windows)]
     if let Some(ref attribs) = entry.attribs {
@@ -285,15 +295,6 @@ where
         set_ntfs_compression(dest, compress);
     }
 
-    manifest.record(CoreAction::FileCopied {
-        dest: normalize_path(dest),
-        backup,
-        preserve_on_uninstall: entry.preserve_on_uninstall,
-        uninst_remove_readonly: entry.uninst_remove_readonly,
-        uninst_restart_delete: entry.uninst_restart_delete,
-        restart_replace: entry.restart_replace,
-    });
-
     if entry.delete_after_install {
         callbacks.on_log(
             LogLevel::Debug,
@@ -303,6 +304,20 @@ where
     }
 
     Ok(())
+}
+
+/// Undo a copy to `dest` that failed: move the old file back from `backup`,
+/// or delete whatever part of the new one was written if there was none. A
+/// file in use can't be moved over, but then the copy never touched it.
+fn put_back(dest: &Path, backup: Option<&Path>) {
+    let Some(backup) = backup else {
+        let _ = fs::remove_file(dest);
+        return;
+    };
+    let len = |p: &Path| fs::metadata(p).map(|m| m.len()).ok();
+    if fs::rename(backup, dest).is_err() && len(backup) == len(dest) {
+        let _ = fs::remove_file(backup);
+    }
 }
 
 enum CopyOutcome {
@@ -604,6 +619,76 @@ mod tests {
         assert!(!is_newer(&old, &new).unwrap());
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    fn entry(toml: &str) -> FileEntry {
+        toml::from_str(toml).unwrap()
+    }
+
+    /// Install `entry` from `source` over what is in `dir`, and give the
+    /// result with what the rollback of a failed install would then undo.
+    fn install(entry: &FileEntry, source: &Path, dir: &Path) -> InstallerResult<()> {
+        let mut resolver = VariableResolver::new().with_windows_paths(cfg!(windows));
+        resolver.set_variable("app", dir.to_string_lossy());
+        let mut manifest = InstallManifest::<CoreAction>::new("t.t", "T", "1.0.0", dir, vec![]);
+        let callbacks = crate::callbacks::NoOpCallbacks;
+        let result = install_files(entry, source, &resolver, &mut manifest, &callbacks, None);
+        if result.is_err() {
+            crate::manifest::rollback_actions(&manifest.actions, &callbacks, true).unwrap();
+        }
+        result
+    }
+
+    fn files_in(dir: &Path) -> Vec<(String, String)> {
+        let mut files: Vec<_> = fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap())
+            .map(|e| {
+                (
+                    e.file_name().into_string().unwrap(),
+                    fs::read_to_string(e.path()).unwrap(),
+                )
+            })
+            .collect();
+        files.sort();
+        files
+    }
+
+    /// The hash is checked once the file is in place, over the old one.
+    #[test]
+    fn a_file_with_the_wrong_hash_is_rolled_back() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (source, dir) = (tmp.path().join("source"), tmp.path().join("app"));
+        fs::create_dir(&source).unwrap();
+        fs::create_dir(&dir).unwrap();
+        fs::write(source.join("a.txt"), "new").unwrap();
+        let entry = entry(
+            r##"source = "a.txt"
+                dest = "#{app}"
+                overwrite = "always"
+                hash = "00""##,
+        );
+        assert!(install(&entry, &source, &dir).is_err());
+        assert!(files_in(&dir).is_empty(), "{:?}", files_in(&dir));
+
+        fs::write(dir.join("a.txt"), "old").unwrap();
+        assert!(install(&entry, &source, &dir).is_err());
+        assert_eq!(files_in(&dir), [("a.txt".into(), "old".into())]);
+    }
+
+    /// A copy that stops halfway, as on a full disk, has already emptied the
+    /// old file.
+    #[test]
+    fn a_copy_that_failed_puts_the_old_file_back() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (dest, backup) = (tmp.path().join("a.txt"), tmp.path().join("a.txt.bak"));
+        fs::write(&dest, "ne").unwrap();
+        fs::write(&backup, "old").unwrap();
+        put_back(&dest, Some(&backup));
+        assert_eq!(files_in(tmp.path()), [("a.txt".into(), "old".into())]);
+
+        put_back(&dest, None);
+        assert!(files_in(tmp.path()).is_empty());
     }
 
     #[test]
