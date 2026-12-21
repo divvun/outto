@@ -104,6 +104,7 @@ For actions that touch `/Library`, `/usr/local`, `/Library/LaunchDaemons`, etc. 
 - `.cargo/config.toml` forces `+crt-static` on `x86_64-pc-windows-msvc`.
 - Windows API calls go through `windows-sys` (not `windows`).
 - macOS .app bundles copied via `ditto` — never `fs::copy` / `cp -r`, which lose xattrs and resource forks. `outto_macos::bundle` does it, and is the only place that puts a bundle in place or removes one: never at its own path, always by rename.
+- An install that runs as root must leave nothing in a system folder that a user can change: `outto_macos::ownership`. An action that writes a file there calls it.
 - A `FileCopied` record on macOS can be of a folder (`bundle`). Anything that undoes, orphans or backs up a path must go through `outto_macos::bundle`, not `fs::remove_file`.
 - Mach-O payload embedding requires the binary to be **thin** (not fat/universal). Cargo defaults to thin; fat support would need a `lipo` step upstream.
 - Codesign *after* embedding: `outto build` embeds first, then invokes the `--sign` command so the signature covers the new segment.

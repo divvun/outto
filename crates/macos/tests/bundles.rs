@@ -559,6 +559,32 @@ fn only_if_dest_exists_and_delete_after_install() {
     assert!(!mac.payload("1.0.0").join(BUNDLE).exists());
 }
 
+/// What `[[dirs]]` says of a folder in the bundle holds for each new one, and
+/// does not make the bundle's folder before the bundle is there.
+#[test]
+fn dirs_in_a_bundle_apply_to_the_new_one() {
+    let mac = Mac::new();
+    let resources = mac.bundle().join("Contents/Resources");
+    let dirs = format!(
+        "[[dirs]]\npath = \"{}\"\npermissions = \"700\"\n",
+        resources.display()
+    );
+    let absent = format!(
+        "[[run]]\nphase = \"before_install\"\ncommand = \"/bin/sh\"\narguments = '-c \"test ! -e {}\"'\nrequired = true\n",
+        mac.bundle().display()
+    );
+    mac.install("1.0.0", "", &format!("{dirs}\n{absent}"))
+        .unwrap();
+    for version in ["1.0.0", "2.0.0"] {
+        mac.install(version, "", &dirs).unwrap();
+        mac.assert_installed(version);
+        let mode = resources.metadata().unwrap().mode();
+        assert_eq!(mode & 0o777, 0o700, "{version}");
+    }
+    mac.uninstall().unwrap();
+    mac.assert_nothing_left();
+}
+
 /// A package that installed a folder's files one by one and then the folder
 /// as a bundle, and the other way round, removes none of its own new files.
 #[test]

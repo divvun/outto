@@ -245,6 +245,10 @@ Uninstall moves the bundle out of sight and then deletes it with everything in i
 
 outto before December 2026 recorded a bundle as a file and could not uninstall it: the uninstaller such a package left ends with exit code 3, with the bundle and the uninstaller still there. Installing a package made with a newer outto over it replaces both, after which it uninstalls.
 
+### Who owns what is installed (macOS)
+
+An installer that runs as root gives the files, folders, bundles and system fonts it installs to `root:wheel` and takes away everyone else's write access, except in a home folder, which it leaves alone. The uninstaller is root's too. Installing over a package corrects what an older outto left to the user who ran it. A package that wants something else says so with `owner` or `permissions` in a `[[dirs]]` entry, whose path may be a bundle or a folder in one, or changes it in an `after_install` command.
+
 ### Bootstrap `.pkg` (macOS)
 
 `outto build --pkg` also writes a `.pkg` beside the `.app`, for installs by `installer -pkg`, MDM or another updater. Its identifier and version are the manifest's unless `--pkg-identifier` / `--pkg-version` say otherwise; `--pkg-sign` signs it with a Developer ID Installer identity. The installer `.app` travels in the package's scripts, which installd extracts into a private directory of its own, and the `postinstall` runs it as root with `--very-silent --suppress-msgboxes --no-restart`. Exit 0, or 3010 (which reaches the script as 194), passes; anything else fails the package, so installd writes no receipt. The payload is empty, there only so that installd records a receipt under the package's identifier and version, and holds no bundle installd could relocate.

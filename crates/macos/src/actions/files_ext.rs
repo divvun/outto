@@ -14,6 +14,7 @@ use outto_core::manifest::InstallManifest;
 use crate::bundle;
 use crate::config::{FileEntry, OverwritePolicy};
 use crate::manifest::Action;
+use crate::ownership;
 
 /// The path `entry`'s bundle is installed at.
 pub fn bundle_dest(entry: &FileEntry, resolver: &VariableResolver) -> InstallerResult<PathBuf> {
@@ -80,6 +81,7 @@ pub fn install_bundle(
     // An install that was stopped may have left one.
     bundle::remove_tree(&staged).map_err(failed)?;
     let backup = bundle::copy(&source, &staged)
+        .and_then(|()| ownership::secure_tree(&staged))
         .and_then(|()| bundle::swap_in(&staged, &dest).map_err(failed))
         .inspect_err(|_| {
             let _ = bundle::remove_tree(&staged);

@@ -7,7 +7,7 @@ pub mod retire;
 pub mod symlinks;
 
 use std::collections::HashSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use outto_core::actions::{files as core_files, prerequisites, run};
@@ -45,10 +45,23 @@ pub fn execute_install(
         }
     }
 
-    for dir in &config.dirs {
-        if !should_include(dir.component.as_deref(), selected_components) {
-            continue;
-        }
+    let bundles: Vec<PathBuf> = config
+        .files
+        .iter()
+        .filter(|f| f.bundle && should_include(f.component.as_deref(), selected_components))
+        .map(|f| files_ext::bundle_dest(f, resolver))
+        .collect::<InstallerResult<_>>()?;
+    // A folder in a bundle, or the bundle itself, is there once the bundle is.
+    let dirs: Vec<(&crate::config::DirEntry, bool)> = config
+        .dirs
+        .iter()
+        .filter(|d| should_include(d.component.as_deref(), selected_components))
+        .map(|d| {
+            let path = resolver.resolve_path(&d.path)?;
+            Ok((d, bundles.iter().any(|b| path.starts_with(b))))
+        })
+        .collect::<InstallerResult<_>>()?;
+    for (dir, _) in dirs.iter().filter(|(_, in_a_bundle)| !in_a_bundle) {
         install_dir(dir, resolver, manifest, callbacks)?;
     }
 
@@ -57,6 +70,9 @@ pub fn execute_install(
             continue;
         }
         install_file_entry(file, source_dir, resolver, manifest, callbacks)?;
+    }
+    for (dir, _) in dirs.iter().filter(|(_, in_a_bundle)| *in_a_bundle) {
+        install_dir(dir, resolver, manifest, callbacks)?;
     }
 
     for sym in &config.symlinks {
@@ -191,11 +207,24 @@ fn install_dir(
             LogLevel::Info,
             &format!("Dirs: creating {}", path.display()),
         );
+        let before = manifest.actions.len();
         outto_core::actions::dirs::create_dir_all_recorded(&path, manifest)?;
+        secure_recorded(&manifest.actions[before..])?;
     }
 
-    if entry.permissions.is_some() || entry.owner.is_some() {
-        apply_posix_mode_and_owner(&path, entry, manifest, callbacks)?;
+    apply_posix_mode_and_owner(&path, entry, manifest, callbacks)
+}
+
+/// Make the files and folders that `actions` put on the machine root's where
+/// [`crate::ownership`] says so.
+pub(crate) fn secure_recorded(actions: &[Action]) -> InstallerResult<()> {
+    for action in actions {
+        match action {
+            Action::FileCopied { dest: path, .. } | Action::DirectoryCreated { path } => {
+                crate::ownership::secure(path)?
+            }
+            _ => {}
+        }
     }
     Ok(())
 }
@@ -206,6 +235,9 @@ fn apply_posix_mode_and_owner(
     manifest: &mut InstallManifest<Action>,
     callbacks: &dyn InstallerCallbacks,
 ) -> InstallerResult<()> {
+    if entry.permissions.is_none() && entry.owner.is_none() {
+        return Ok(());
+    }
     if let Some(ref mode) = entry.permissions {
         let status = Command::new("chmod")
             .arg(mode)
@@ -241,7 +273,8 @@ fn apply_posix_mode_and_owner(
 }
 
 /// File-entry install: uses `ditto` for bundle = true, otherwise hands off to
-/// core's `install_files`.
+/// core's `install_files`. Either way, what it installs is root's where
+/// [`crate::ownership`] says so.
 fn install_file_entry(
     entry: &FileEntry,
     source_dir: &Path,
@@ -249,8 +282,12 @@ fn install_file_entry(
     manifest: &mut InstallManifest<Action>,
     callbacks: &dyn InstallerCallbacks,
 ) -> InstallerResult<()> {
+    let before = manifest.actions.len();
     if entry.bundle {
-        return files_ext::install_bundle(entry, source_dir, resolver, manifest, callbacks);
+        files_ext::install_bundle(entry, source_dir, resolver, manifest, callbacks)?;
+        // The bundle itself is, by now, and all that is left are the folders
+        // made for it.
+        return secure_recorded(&manifest.actions[before..]);
     }
 
     let core_entry = outto_core::config::FileEntry {
@@ -278,7 +315,8 @@ fn install_file_entry(
     };
     // macOS has no Restart-Manager equivalent; locked-file handling is
     // Windows-only.
-    core_files::install_files(&core_entry, source_dir, resolver, manifest, callbacks, None)
+    core_files::install_files(&core_entry, source_dir, resolver, manifest, callbacks, None)?;
+    secure_recorded(&manifest.actions[before..])
 }
 
 fn map_overwrite(p: &crate::config::OverwritePolicy) -> outto_core::config::OverwritePolicy {

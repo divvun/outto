@@ -21,6 +21,7 @@ pub mod detect;
 pub mod elevation;
 pub mod macho;
 pub mod manifest;
+pub mod ownership;
 pub mod paths;
 pub mod uninstall;
 
@@ -158,12 +159,15 @@ pub fn install(
             && actions::should_include(f.component.as_deref(), &options.selected_components)
             && actions::files_ext::bundle_dest(f, &resolver).is_ok_and(|dest| dest == install_dir)
     });
-    if !is_bundle
-        && !outto_core::actions::dirs::create_dir_all_recorded(&install_dir, &mut install_manifest)?
-    {
-        install_manifest.record(CoreAction::DirectoryCreated {
-            path: install_dir.clone(),
-        });
+    if !is_bundle {
+        if outto_core::actions::dirs::create_dir_all_recorded(&install_dir, &mut install_manifest)?
+        {
+            actions::secure_recorded(&install_manifest.actions)?;
+        } else {
+            install_manifest.record(CoreAction::DirectoryCreated {
+                path: install_dir.clone(),
+            });
+        }
     }
     install_manifest.uninstall_hooks = Some(uninstall_hooks);
 
@@ -275,6 +279,8 @@ fn save_record(
         if let Some(app) = uninstall_app.or(installed.exists().then_some(&installed)) {
             bundle::copy(app, &staged.join("uninstall.app"))?;
         }
+        // Root runs this uninstaller.
+        ownership::secure_tree(&staged)?;
         bundle::swap_in(&staged, &current).map_err(|e| failed(&current, e))
     };
     callbacks.on_log(

@@ -46,14 +46,14 @@ pub fn install_font(
     })?;
 
     manifest.record(Action::FontInstalled {
-        path: dest,
+        path: dest.clone(),
         scope: match entry.scope {
             FontScope::User => "user".to_string(),
             FontScope::System => "system".to_string(),
         },
     });
 
-    Ok(())
+    crate::ownership::secure(&dest)
 }
 
 fn user_fonts_dir() -> InstallerResult<std::path::PathBuf> {
