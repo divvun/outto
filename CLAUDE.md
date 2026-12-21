@@ -34,7 +34,7 @@ cargo +nightly test -p outto-macos      # runs on macOS host; tests/bundles.rs i
 Release builds need nightly, `-Zbuild-std=std` and `-Zpanic-immediate-abort --config 'profile.release.panic="immediate-abort"'`; the release scripts pass all three. The manifest itself says `panic = "abort"` and uses no nightly Cargo feature, so stable Cargo can read it when another project, such as Pahkat, depends on an outto crate.
 
 - **Windows**: `./scripts/build-release.ps1` (PowerShell) → `target/release/outto-setup.exe`.
-- **macOS**: `./scripts/build-release.sh` → `target/release/outto-setup.app`. Pass `--sign "codesign --sign 'Developer ID Application: XYZ (TEAMID)' --deep --options runtime #{file}"` to sign each layer, and `--notarize --keychain-profile <name>` to submit to Apple's notary service and staple.
+- **macOS**: `./scripts/build-release.sh` → `target/release/outto-setup.app`. `./scripts/check-macos-installer.sh <toolkit>` then checks real installers and uninstallers made with a universal build, on both architectures. Pass `--sign "codesign --sign 'Developer ID Application: XYZ (TEAMID)' --deep --options runtime #{file}"` to sign each layer, and `--notarize --keychain-profile <name>` to submit to Apple's notary service and staple.
 
 Windows binaries cross-build from macOS with cargo-xwin. The resource step (version info and the UAC manifest) needs MinGW's windres, from Homebrew's `mingw-w64`:
 
@@ -106,6 +106,6 @@ For actions that touch `/Library`, `/usr/local`, `/Library/LaunchDaemons`, etc. 
 - macOS .app bundles copied via `ditto` — never `fs::copy` / `cp -r`, which lose xattrs and resource forks. `outto_macos::bundle` does it, and is the only place that puts a bundle in place or removes one: never at its own path, always by rename.
 - An install that runs as root must leave nothing in a system folder that a user can change: `outto_macos::ownership`. An action that writes a file there calls it.
 - A `FileCopied` record on macOS can be of a folder (`bundle`). Anything that undoes, orphans or backs up a path must go through `outto_macos::bundle`, not `fs::remove_file`.
-- Mach-O payload embedding requires the binary to be **thin** (not fat/universal). Cargo defaults to thin; fat support would need a `lipo` step upstream.
+- macOS installers are copies of the binaries beside `outto`, so universal binaries (`scripts/build-release.sh --target universal-apple-darwin`) give installers for both architectures. `--pkg` needs thin ones: it makes a package per architecture.
 - Codesign *after* embedding: `outto build` embeds first, then invokes the `--sign` command so the signature covers the new segment.
 - macOS tests run on any macOS host without needing sudo — the elevation path is only exercised manually (`sudo cargo run` or double-click a real installer).

@@ -5,9 +5,8 @@
 //! counterpart: open the current executable, walk the load commands, return
 //! `(file_offset, size)` for the named segment.
 //!
-//! Only thin arm64 / x86_64 Mach-O binaries are supported; fat (universal)
-//! binaries are rejected with a clear error. The cargo builds outto ships
-//! today are all thin, so this is fine for v1.
+//! Both take only thin arm64 / x86_64 binaries, and reject fat (universal)
+//! ones. [`slices`] reads the architectures of either kind.
 //!
 //! Mach-O layout references: `/usr/include/mach-o/loader.h`.
 

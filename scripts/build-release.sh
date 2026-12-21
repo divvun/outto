@@ -26,8 +26,13 @@
 #   scripts/build-release.sh --target x86_64-apple-darwin --pkg ...
 # giving target/<triple>/release/outto-setup.{app,pkg} for each. Without
 # --target it builds for this Mac's architecture into target/release/.
+#
+# An .app that starts on both architectures, and whose outto makes installers
+# that do:
+#   scripts/build-release.sh --target universal-apple-darwin ...
+# builds for both and joins the binaries with lipo.
 # The installer then starts on Rust's default minimum macOS for the target
-# (11.0 for arm64, 10.12 for x86_64), which outto writes into its Info.plist
+# (11.0 for arm64, 10.12 for x86_64; a universal one says 11.0), which outto writes into its Info.plist
 # as LSMinimumSystemVersion; a MACOSX_DEPLOYMENT_TARGET in the environment
 # raises it, so leave it unset for packages meant for older Macs.
 
@@ -63,6 +68,12 @@ if $NOTARIZE && [[ -z "$KEYCHAIN_PROFILE" ]]; then
     exit 2
 fi
 
+UNIVERSAL=universal-apple-darwin
+if $PKG && [[ "$TARGET" == "$UNIVERSAL" ]]; then
+    echo "--pkg makes a package for one architecture; $UNIVERSAL is for two" >&2
+    exit 2
+fi
+
 cd "$ROOT"
 
 RELEASE="$ROOT/target/release"
@@ -70,14 +81,29 @@ if [[ -n "$TARGET" ]]; then
     RELEASE="$ROOT/target/$TARGET/release"
 fi
 
-echo "==> cargo build --release ${TARGET:+--target $TARGET }(nightly + build-std)"
-cargo +nightly build --release --workspace ${TARGET:+--target "$TARGET"} -Zbuild-std=std \
-    -Zpanic-immediate-abort --config 'profile.release.panic="immediate-abort"'
+# build [triple]
+build() {
+    echo "==> cargo build --release ${1:+--target $1 }(nightly + build-std)"
+    cargo +nightly build --release --workspace ${1:+--target "$1"} -Zbuild-std=std \
+        -Zpanic-immediate-abort --config 'profile.release.panic="immediate-abort"'
+}
+
+if [[ "$TARGET" == "$UNIVERSAL" ]]; then
+    build aarch64-apple-darwin
+    build x86_64-apple-darwin
+    mkdir -p "$RELEASE"
+    for name in outto outto-gui outto-uninstall outto-sfx-macos; do
+        lipo -create "$ROOT/target/aarch64-apple-darwin/release/$name" \
+            "$ROOT/target/x86_64-apple-darwin/release/$name" -output "$RELEASE/$name"
+    done
+else
+    build "$TARGET"
+fi
 
 # The packaging runs on this Mac, so it needs an outto built for it, which
 # then packs the target's binaries from the libexec beside it.
 OUTTO="$RELEASE/outto"
-if [[ -n "$TARGET" ]]; then
+if [[ -n "$TARGET" && "$TARGET" != "$UNIVERSAL" ]]; then
     echo "==> cargo build --release -p outto-cli (for this Mac, to package with)"
     cargo +nightly build --release -p outto-cli
     OUTTO="$ROOT/target/release/outto"
