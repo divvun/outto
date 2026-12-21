@@ -159,7 +159,8 @@ pub fn write_receipt(base: &Path, receipt: &Receipt) -> InstallerResult<()> {
     Ok(())
 }
 
-/// Remove the entire receipt directory for a package (`~/.../packages/<pkg-id>/`).
+/// Remove the entire receipt directory for a package (`~/.../packages/<pkg-id>/`),
+/// and `base` with it when no other package has one.
 pub fn remove_receipt(base: &Path, package_id: &str) -> InstallerResult<()> {
     let dir = base.join(package_id);
     if dir.exists() {
@@ -168,7 +169,19 @@ pub fn remove_receipt(base: &Path, package_id: &str) -> InstallerResult<()> {
             source: e,
         })?;
     }
+    remove_base_if_empty(base);
     Ok(())
+}
+
+/// Remove `base`, `.../no.divvun.install/packages`, and `no.divvun.install`
+/// around it, if they are empty.
+pub fn remove_base_if_empty(base: &Path) {
+    if std::fs::remove_dir(base).is_ok()
+        && let Some(parent) = base.parent()
+        && parent.ends_with("no.divvun.install")
+    {
+        let _ = std::fs::remove_dir(parent);
+    }
 }
 
 #[cfg(test)]

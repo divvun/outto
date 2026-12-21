@@ -212,8 +212,10 @@ pub struct FileEntry {
     pub source: String,
     pub dest: String,
 
-    /// When true, use `ditto` to copy (preserves xattrs, resource forks, symlinks,
-    /// and code-signatures). Required for `.app` bundles.
+    /// When true, `source` is a folder, such as an `.app`, installed whole as
+    /// `ditto` copies it (xattrs, resource forks, symlinks and code signatures
+    /// kept). It takes the place of the one before it in one step, and
+    /// uninstall removes the folder with everything in it.
     #[serde(default)]
     pub bundle: bool,
 

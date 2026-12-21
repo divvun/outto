@@ -123,7 +123,7 @@ pub fn build_pkg(
     std::fs::create_dir_all(&layout.packages)?;
 
     eprintln!("Staging installer.app into the pkg's scripts...");
-    super::ditto(inner_app, &layout.scripts.join("installer.app"))?;
+    outto_macos::bundle::copy(inner_app, &layout.scripts.join("installer.app"))?;
     let postinstall = layout.scripts.join("postinstall");
     std::fs::write(&postinstall, POSTINSTALL)?;
     std::fs::set_permissions(&postinstall, std::fs::Permissions::from_mode(0o755))?;

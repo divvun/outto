@@ -8,7 +8,7 @@
 //! `RollbackAction` owns the reverse semantics; each variant is handled inline
 //! or delegates to a module in `crate::actions::*`.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
@@ -50,6 +50,11 @@ pub enum Action {
         uninst_restart_delete: bool,
         #[serde(default)]
         restart_replace: bool,
+        /// Whether `dest`, and `backup` with it, is a bundle: a folder,
+        /// installed and removed whole. Manifests from before outto recorded
+        /// this don't say, and [`is_bundle`] looks at what is there.
+        #[serde(default)]
+        bundle: Option<bool>,
     },
     DirectoryCreated {
         path: PathBuf,
@@ -135,6 +140,7 @@ impl From<CoreAction> for Action {
                 uninst_remove_readonly,
                 uninst_restart_delete,
                 restart_replace,
+                bundle: Some(false),
             },
             CoreAction::DirectoryCreated { path } => Action::DirectoryCreated { path },
             CoreAction::CommandExecuted { command, phase } => {
@@ -144,6 +150,13 @@ impl From<CoreAction> for Action {
     }
 }
 
+/// Whether the `FileCopied` record of `dest` is of a bundle. outto copies
+/// folders only as bundles, so a folder at the path a record without `bundle`
+/// names is one.
+pub fn is_bundle(dest: &Path, recorded: Option<bool>) -> bool {
+    recorded.unwrap_or_else(|| crate::bundle::is_folder(dest))
+}
+
 impl RollbackAction for Action {
     fn rollback(
         &self,
@@ -151,6 +164,21 @@ impl RollbackAction for Action {
         callbacks: &dyn InstallerCallbacks,
     ) -> InstallerResult<()> {
         match self {
+            Action::FileCopied {
+                dest,
+                backup,
+                preserve_on_uninstall,
+                bundle,
+                ..
+            } if is_bundle(dest, *bundle) => {
+                if restore_backups {
+                    crate::bundle::restore(dest, backup.as_deref())
+                } else if *preserve_on_uninstall {
+                    Ok(())
+                } else {
+                    crate::bundle::discard(dest)
+                }
+            }
             Action::FileCopied {
                 dest,
                 backup,

@@ -227,6 +227,24 @@ pkg_receipts = ["no.divvun.Manager"]
 
 Booting out a job ends every process in it, which can include whatever started this install, so an entry's jobs come last.
 
+### Bundles (macOS)
+
+A `[[files]]` entry in `outto.macos.toml` with `bundle = true` installs a folder, such as an `.app` or a `.bundle`, whole:
+
+```toml
+[[files]]
+source = "My Speller.bundle"
+dest = "#{library}/Services"
+bundle = true
+overwrite = "always"
+```
+
+The new bundle is copied beside the installed one with `ditto`, which clones it instead of copying where the payload is on the same APFS volume, and the two are then exchanged in one step, so a program that reads it finds the old bundle or the new one, whole. On a volume that can't exchange folders, which APFS and HFS+ can, there is a moment when neither is there. The old bundle is kept beside the new one, as `.<name>.outto-new`, until the package's manifest, receipt and uninstaller are saved; if anything fails before that, the two change places again.
+
+Uninstall moves the bundle out of sight and then deletes it with everything in it, including files the package did not put there. It never follows a link out of it. `preserve_on_uninstall`, `overwrite`, `only_if_dest_exists`, `skip_if_missing`, `delete_after_install` and `dest_name` work as for files, except that `overwrite` policies that compare modification times always replace. A bundle can't have `hash` or `excludes`.
+
+outto before December 2026 recorded a bundle as a file and could not uninstall it: the uninstaller such a package left ends with exit code 3, with the bundle and the uninstaller still there. Installing a package made with a newer outto over it replaces both, after which it uninstalls.
+
 ### Bootstrap `.pkg` (macOS)
 
 `outto build --pkg` also writes a `.pkg` beside the `.app`, for installs by `installer -pkg`, MDM or another updater. Its identifier and version are the manifest's unless `--pkg-identifier` / `--pkg-version` say otherwise; `--pkg-sign` signs it with a Developer ID Installer identity. The installer `.app` travels in the package's scripts, which installd extracts into a private directory of its own, and the `postinstall` runs it as root with `--very-silent --suppress-msgboxes --no-restart`. Exit 0, or 3010 (which reaches the script as 194), passes; anything else fails the package, so installd writes no receipt. The payload is empty, there only so that installd records a receipt under the package's identifier and version, and holds no bundle installd could relocate.

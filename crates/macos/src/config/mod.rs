@@ -134,6 +134,12 @@ fn validate(config: &Config) -> InstallerResult<()> {
                 "files[{i}].dest must not be empty"
             )));
         }
+        // A bundle is one signed whole, copied as it is.
+        if f.bundle && (f.hash.is_some() || !f.excludes.is_empty()) {
+            return Err(InstallerError::Validation(format!(
+                "files[{i}]: a bundle can have neither hash nor excludes"
+            )));
+        }
     }
 
     for (i, s) in config.symlinks.iter().enumerate() {
@@ -282,6 +288,21 @@ overwrite = "always"
         assert_eq!(c.files.len(), 1);
         assert!(c.files[0].bundle);
         assert_eq!(c.files[0].overwrite, OverwritePolicy::Always);
+    }
+
+    #[test]
+    fn a_bundle_takes_neither_hash_nor_excludes() {
+        for setting in ["hash = \"00\"", "excludes = [\"*.txt\"]"] {
+            let toml = |bundle: bool| {
+                format!(
+                    "{}\n[[files]]\nsource = \"a\"\ndest = \"/a\"\nbundle = {bundle}\n{setting}\n",
+                    minimal()
+                )
+            };
+            assert!(Config::from_toml(&toml(false)).is_ok());
+            let err = Config::from_toml(&toml(true)).unwrap_err().to_string();
+            assert!(err.contains("files[0]"), "{err}");
+        }
     }
 
     #[test]

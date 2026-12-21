@@ -383,7 +383,7 @@ fn build_installer(
         if output.exists() {
             std::fs::remove_dir_all(output).ok();
         }
-        ditto(&inner_app, output)?;
+        outto_macos::bundle::copy(&inner_app, output)?;
     } else {
         // Tar+zstd the inner .app, then build the outer SFX .app.
         let sfx_bin = sfx_bin.ok_or("outto-sfx-macos not found (needed when --compress is set)")?;
@@ -552,24 +552,6 @@ fn info_plist(
         bundle_id = xml_escape(bundle_id),
         version = xml_escape(version),
     )
-}
-
-/// Copy a directory tree with `ditto` to preserve xattrs/symlinks/signatures.
-#[cfg(target_os = "macos")]
-fn ditto(src: &Path, dst: &Path) -> Result<(), Box<dyn std::error::Error>> {
-    let status = std::process::Command::new("ditto")
-        .arg(src)
-        .arg(dst)
-        .status()?;
-    if !status.success() {
-        return Err(format!(
-            "ditto {} -> {} failed ({status})",
-            src.display(),
-            dst.display()
-        )
-        .into());
-    }
-    Ok(())
 }
 
 /// Tar up a directory tree with a flat archive layout — `src`'s *contents*

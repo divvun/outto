@@ -75,8 +75,12 @@ pub fn create_symlink(
 }
 
 /// Remove the symlink we created, optionally restoring a previous symlink target.
+/// A file or folder that has taken its place since is not ours, and stays.
 pub fn rollback_symlink(link: &Path, previous_target: Option<&Path>) -> InstallerResult<()> {
-    if link.exists() || link.is_symlink() {
+    if !link.is_symlink() && link.exists() {
+        return Ok(());
+    }
+    if link.is_symlink() {
         std::fs::remove_file(link).map_err(|e| InstallerError::FileOp {
             path: link.to_path_buf(),
             source: e,
@@ -190,6 +194,20 @@ mod tests {
         assert_eq!(std::fs::read_link(&link).unwrap(), old_target);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rollback_leaves_what_took_the_links_place() {
+        let tmp = tempfile::tempdir().unwrap();
+        let link = tmp.path().join("tool");
+        std::fs::write(&link, "someone else's").unwrap();
+        rollback_symlink(&link, Some(Path::new("/old"))).unwrap();
+        assert_eq!(std::fs::read_to_string(&link).unwrap(), "someone else's");
+
+        std::fs::remove_file(&link).unwrap();
+        std::fs::create_dir(&link).unwrap();
+        rollback_symlink(&link, None).unwrap();
+        assert!(link.is_dir());
     }
 
     #[test]

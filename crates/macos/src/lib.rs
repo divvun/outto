@@ -15,6 +15,7 @@
 #![cfg(target_os = "macos")]
 
 pub mod actions;
+pub mod bundle;
 pub mod config;
 pub mod detect;
 pub mod elevation;
@@ -47,7 +48,9 @@ pub fn make_resolver(config: &Config, install_dir: Option<&std::path::Path>) -> 
 ///
 /// Pipeline: arch + macOS-version check → elevation decision → existing-install
 /// detection / upgrade handling → prerequisites → create install dir → execute
-/// actions → save receipt + manifest → `[[retire]]` → on failure, rollback.
+/// actions → save the package's record (manifest, receipt and uninstaller) →
+/// remove what was replaced → `[[retire]]`. Until the record is saved, any
+/// failure rolls everything back.
 pub fn install(
     config: &Config,
     options: &InstallOptions,
@@ -148,13 +151,23 @@ pub fn install(
     );
     // The install dir is the package's own even when it already existed
     // (an upgrade), so it is always recorded; uninstall removes it once empty.
-    if !outto_core::actions::dirs::create_dir_all_recorded(&install_dir, &mut install_manifest)? {
+    // When it is a bundle the package installs, the bundle puts it there and
+    // takes it away: made here, it would be an empty bundle until then.
+    let is_bundle = config.files.iter().any(|f| {
+        f.bundle
+            && actions::should_include(f.component.as_deref(), &options.selected_components)
+            && actions::files_ext::bundle_dest(f, &resolver).is_ok_and(|dest| dest == install_dir)
+    });
+    if !is_bundle
+        && !outto_core::actions::dirs::create_dir_all_recorded(&install_dir, &mut install_manifest)?
+    {
         install_manifest.record(CoreAction::DirectoryCreated {
             path: install_dir.clone(),
         });
     }
     install_manifest.uninstall_hooks = Some(uninstall_hooks);
 
+    let base = receipt_base_for(&scope);
     let result = actions::execute_install(
         config,
         &options.source_dir,
@@ -162,121 +175,41 @@ pub fn install(
         &resolver,
         &mut install_manifest,
         callbacks,
-    );
+    )
+    .and_then(|()| {
+        // What stays on record, unlike what a rollback works from, has no
+        // backups, and has what the previous install did.
+        let mut record = install_manifest.clone();
+        if let Some(old) = &old_manifest {
+            inherit_kept(&mut record, old);
+            inherit_from_previous(&mut record, old);
+        }
+        let backups = take_backups(&mut record);
+        let receipt = detect::Receipt {
+            package_id: config.package.id.clone(),
+            display_name: config.package.name.clone(),
+            version: config.package.version.clone(),
+            install_dir: install_dir.clone(),
+            depends_on: config.package.depends_on.clone(),
+            scope: scope.clone(),
+        };
+        save_record(
+            &base,
+            &record,
+            &receipt,
+            options.uninstall_exe.as_deref(),
+            callbacks,
+        )?;
+        Ok((record, backups))
+    });
 
     match result {
-        Ok(()) => {
-            let base = receipt_base_for(&scope);
-            std::fs::create_dir_all(&base).map_err(|e| InstallerError::DirOp {
-                path: base.clone(),
-                source: e,
-            })?;
-
-            if let Some(old) = &old_manifest {
-                inherit_from_previous(&mut install_manifest, old);
-            }
-            let backups = take_backups(&mut install_manifest);
-            install_manifest.save_to(&base)?;
+        Ok((record, backups)) => {
             for backup in &backups {
                 remove_backup(backup, callbacks);
             }
-
-            // Write the lightweight receipt.json (display_name/version/install_dir/depends_on).
-            detect::write_receipt(
-                &base,
-                &detect::Receipt {
-                    package_id: config.package.id.clone(),
-                    display_name: config.package.name.clone(),
-                    version: config.package.version.clone(),
-                    install_dir: install_dir.clone(),
-                    depends_on: config.package.depends_on.clone(),
-                    scope: scope.clone(),
-                },
-            )?;
-
-            // Copy the pre-built uninstall.app into the receipt directory, if provided.
-            if let Some(ref uninstall_app) = options.uninstall_exe {
-                let dest = base.join(&config.package.id).join("uninstall.app");
-                if dest.exists() {
-                    let _ = std::fs::remove_dir_all(&dest);
-                }
-                let status = std::process::Command::new("ditto")
-                    .arg(uninstall_app)
-                    .arg(&dest)
-                    .status();
-                match status {
-                    Ok(s) if s.success() => {
-                        callbacks.on_log(
-                            LogLevel::Info,
-                            &format!("Copied uninstaller to {}", dest.display()),
-                        );
-                    }
-                    Ok(s) => callbacks.on_log(
-                        LogLevel::Warn,
-                        &format!("ditto uninstall.app returned {s} (non-fatal)"),
-                    ),
-                    Err(e) => callbacks.on_log(
-                        LogLevel::Warn,
-                        &format!("ditto for uninstall.app failed to launch: {e}"),
-                    ),
-                }
-            }
-
-            // Clean up orphaned files from a prior install (upgrade).
-            if let Some(old) = old_manifest {
-                let mut written: Vec<&std::path::Path> = Vec::new();
-                for action in &install_manifest.actions {
-                    if let MacosAction::FileCopied { dest, backup, .. } = action {
-                        written.push(dest);
-                        written.extend(backup.as_deref());
-                    }
-                }
-                let old_files = old.actions.iter().filter_map(|a| match a {
-                    MacosAction::FileCopied { dest, .. } => Some(dest.as_path()),
-                    _ => None,
-                });
-                let orphans = outto_core::manifest::orphans::orphaned_files(
-                    old_files,
-                    written,
-                    Some(&resolver),
-                    false,
-                );
-                for dest in orphans.iter().filter(|d| d.exists()) {
-                    callbacks.on_log(
-                        LogLevel::Info,
-                        &format!("Upgrade: removing orphaned file {}", dest.display()),
-                    );
-                    if let Err(e) = std::fs::remove_file(dest) {
-                        callbacks.on_log(
-                            LogLevel::Warn,
-                            &format!("Upgrade: could not remove {}: {e}", dest.display()),
-                        );
-                    }
-                }
-
-                // Backups an older outto left behind after its install.
-                let new_files: Vec<&std::path::Path> = install_manifest
-                    .actions
-                    .iter()
-                    .filter_map(|a| match a {
-                        MacosAction::FileCopied { dest, .. } => Some(dest.as_path()),
-                        _ => None,
-                    })
-                    .collect();
-                let old_backups = old.actions.iter().filter_map(|a| match a {
-                    MacosAction::FileCopied {
-                        backup: Some(b), ..
-                    } => Some(b.as_path()),
-                    _ => None,
-                });
-                for backup in outto_core::manifest::orphans::orphaned_files(
-                    old_backups,
-                    new_files,
-                    Some(&resolver),
-                    false,
-                ) {
-                    remove_backup(&backup, callbacks);
-                }
+            if let Some(old) = &old_manifest {
+                remove_orphans(old, &record, &resolver, callbacks);
             }
 
             // Last of all: retiring a launchd job can end the process that
@@ -293,6 +226,7 @@ pub fn install(
                 &format!("Installation failed: {e}. Rolling back..."),
             );
             let rollback_result = rollback_actions(&install_manifest.actions, callbacks, true);
+            detect::remove_base_if_empty(&base);
             match rollback_result {
                 Ok(()) => {
                     callbacks.on_log(LogLevel::Info, "Rollback completed successfully");
@@ -305,6 +239,64 @@ pub fn install(
             }
         }
     }
+}
+
+/// Save the package's record under `base`: its manifest, its receipt and its
+/// uninstaller, without which nothing could remove the package.
+///
+/// The folder they are in is put together beside the current one and takes
+/// its place whole, so if any of this fails, the record and the uninstaller
+/// of the version that is about to be rolled back to are untouched.
+fn save_record(
+    base: &std::path::Path,
+    manifest: &InstallManifest<MacosAction>,
+    receipt: &detect::Receipt,
+    uninstall_app: Option<&std::path::Path>,
+    callbacks: &dyn InstallerCallbacks,
+) -> InstallerResult<()> {
+    let id = &manifest.package_id;
+    let current = base.join(id);
+    // `<base>/.<id>.outto-new/<id>`: what lists the packages in `base` looks
+    // for a receipt directly in each folder, and finds none in this one.
+    let staging = bundle::staging_path(&current);
+    let staged = staging.join(id);
+    let failed = |path: &std::path::Path, source| InstallerError::DirOp {
+        path: path.to_path_buf(),
+        source,
+    };
+
+    let save = || {
+        bundle::remove_tree(&staging).map_err(|e| failed(&staging, e))?;
+        std::fs::create_dir_all(&staged).map_err(|e| failed(&staged, e))?;
+        manifest.save_to(&staging)?;
+        detect::write_receipt(&staging, receipt)?;
+        // Without a new uninstaller, the installed one still works.
+        let installed = current.join("uninstall.app");
+        if let Some(app) = uninstall_app.or(installed.exists().then_some(&installed)) {
+            bundle::copy(app, &staged.join("uninstall.app"))?;
+        }
+        bundle::swap_in(&staged, &current).map_err(|e| failed(&current, e))
+    };
+    callbacks.on_log(
+        LogLevel::Info,
+        &format!("Recording the install in {}", current.display()),
+    );
+    let replaced = save();
+    for leftover in [
+        replaced.as_ref().ok().and_then(Option::as_deref),
+        Some(&staging),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if let Err(e) = bundle::remove_tree(leftover) {
+            callbacks.on_log(
+                LogLevel::Warn,
+                &format!("Could not remove {}: {e}", leftover.display()),
+            );
+        }
+    }
+    replaced.map(|_| ())
 }
 
 /// Uninstall by receipt lookup (macOS has no install-dir-embedded receipt).
@@ -337,10 +329,10 @@ fn take_backups(manifest: &mut InstallManifest<MacosAction>) -> Vec<PathBuf> {
 }
 
 fn remove_backup(backup: &std::path::Path, callbacks: &dyn InstallerCallbacks) {
-    if !backup.exists() {
+    if !bundle::exists(backup) {
         return;
     }
-    match std::fs::remove_file(backup) {
+    match bundle::remove_tree(backup) {
         Ok(()) => callbacks.on_log(
             LogLevel::Debug,
             &format!("Removed backup {}", backup.display()),
@@ -350,6 +342,109 @@ fn remove_backup(backup: &std::path::Path, callbacks: &dyn InstallerCallbacks) {
             &format!("Could not remove backup {}: {e}", backup.display()),
         ),
     }
+}
+
+/// Remove what the previous install recorded that this one does not install,
+/// and backups an outto from before [`take_backups`] left behind.
+fn remove_orphans(
+    old: &InstallManifest<MacosAction>,
+    new: &InstallManifest<MacosAction>,
+    resolver: &VariableResolver,
+    callbacks: &dyn InstallerCallbacks,
+) {
+    use outto_core::manifest::orphans::{orphaned_files, path_key};
+    let key = |p: &std::path::Path| path_key(p, Some(resolver), false);
+    let inside = |inner: &str, outer: &str| {
+        inner
+            .strip_prefix(outer)
+            .is_some_and(|rest| rest.starts_with('/'))
+    };
+    let written: Vec<&std::path::Path> = new
+        .actions
+        .iter()
+        .filter_map(|a| match a {
+            MacosAction::FileCopied { dest, .. } => Some(dest.as_path()),
+            _ => None,
+        })
+        .collect();
+    let written_keys: Vec<String> = written.iter().map(|p| key(p)).collect();
+
+    let old_files = old.actions.iter().filter_map(|a| match a {
+        MacosAction::FileCopied { dest, .. } => Some(dest.as_path()),
+        _ => None,
+    });
+    for dest in orphaned_files(old_files, written.iter().copied(), Some(resolver), false) {
+        // A package may go from installing a folder's files to installing the
+        // folder as a bundle, or back: the old one is then part of the new.
+        let k = key(&dest);
+        if !bundle::exists(&dest) || written_keys.iter().any(|w| inside(&k, w) || inside(w, &k)) {
+            continue;
+        }
+        callbacks.on_log(
+            LogLevel::Info,
+            &format!("Upgrade: removing orphaned {}", dest.display()),
+        );
+        let recorded_as_bundle = old.actions.iter().any(|a| {
+            matches!(a, MacosAction::FileCopied { dest: d, bundle, .. }
+                if *d == dest && manifest::is_bundle(d, *bundle))
+        });
+        let removed = if recorded_as_bundle {
+            bundle::discard(&dest)
+        } else {
+            std::fs::remove_file(&dest).map_err(|e| InstallerError::FileOp {
+                path: dest.clone(),
+                source: e,
+            })
+        };
+        if let Err(e) = removed {
+            callbacks.on_log(
+                LogLevel::Warn,
+                &format!("Upgrade: could not remove {}: {e}", dest.display()),
+            );
+        }
+    }
+
+    let old_backups = old.actions.iter().filter_map(|a| match a {
+        MacosAction::FileCopied {
+            backup: Some(b), ..
+        } => Some(b.as_path()),
+        _ => None,
+    });
+    for backup in orphaned_files(old_backups, written, Some(resolver), false) {
+        remove_backup(&backup, callbacks);
+    }
+}
+
+/// Keep owning the files and bundles the previous install recorded that this
+/// one found in place and left alone (an overwrite policy such as `never`),
+/// so the upgrade does not remove them as orphans and uninstall still does.
+fn inherit_kept(new: &mut InstallManifest<MacosAction>, old: &InstallManifest<MacosAction>) {
+    use outto_core::manifest::orphans::path_key;
+    let key = |p: &std::path::Path| path_key(p, None, false);
+    let kept: std::collections::HashSet<String> = new.kept_files.iter().map(|p| key(p)).collect();
+    let mut owned: std::collections::HashSet<String> = new
+        .actions
+        .iter()
+        .filter_map(|a| match a {
+            MacosAction::FileCopied { dest, .. } => Some(key(dest)),
+            _ => None,
+        })
+        .collect();
+    let mut inherited: Vec<MacosAction> = old
+        .actions
+        .iter()
+        .filter(|a| {
+            matches!(a, MacosAction::FileCopied { dest, .. }
+                if kept.contains(&key(dest)) && owned.insert(key(dest)))
+        })
+        .cloned()
+        .collect();
+    for action in &mut inherited {
+        if let MacosAction::FileCopied { backup, .. } = action {
+            *backup = None;
+        }
+    }
+    new.actions.splice(0..0, inherited);
 }
 
 /// Keep what the package owned before an upgrade.

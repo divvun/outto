@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project
 
-`outto` is a cross-platform installer/uninstaller framework — a declarative replacement for Inno Setup. Manifests are TOML; output is a single self-extracting signed binary with rollback and a proper uninstaller. **Windows** produces a `.exe`; **macOS** produces a `.app` bundle (SFX `.app` wrapping an inner installer `.app` with the payload in a Mach-O `__OUTTO` segment).
+`outto` is a cross-platform installer/uninstaller framework — a declarative replacement for Inno Setup. Manifests are TOML; output is a single self-extracting signed binary with rollback and a proper uninstaller. **Windows** produces a `.exe`; **macOS** produces a `.app` bundle (SFX `.app` wrapping an inner installer `.app` with the payload in its `Contents/Resources`).
 
 ## Workspace layout
 
@@ -12,12 +12,12 @@ All code under `crates/`; the root crate is retired.
 
 - `crates/core` → `outto-core`. Platform-neutral framework: config scaffolding, the `.box` archive packer, neutral action primitives (file copy, directory create, command exec, prereq checks, signing), the generic `InstallManifest<A>` with the `RollbackAction` trait, callbacks. No `windows-sys` at the crate surface.
 - `crates/windows` → `outto-windows` (`#![cfg(windows)]`). Windows Config schema, install/uninstall pipelines, registry/COM/services/shortcuts/fonts/associations/environment actions, UAC elevation, ARP registration, PE section embedding, `WindowsAction` enum with `RollbackAction` impl.
-- `crates/macos` → `outto-macos` (`#![cfg(target_os = "macos")]`). macOS Config schema, install/uninstall pipelines, launchd/plist/symlinks/fonts/shell-rc actions, Authorization Services + `SMJobSubmit` self-elevation (Touch ID capable), Mach-O `__OUTTO` segment embedding, receipt-file detection, `MacosAction` enum with `RollbackAction` impl.
-- `crates/cli` → binary `outto`. Build-time tool. On Windows: packs to `.box`, embeds as PE section in `outto-gui.exe`, optionally wraps in SFX. On macOS: packs to `.box`, embeds as Mach-O `__OUTTO` segment in `outto-gui`, builds inner installer `.app`, optionally tars + zstd's it and wraps in an SFX `.app`.
-- `crates/gui` → binary `outto-gui` (iced). Cross-platform installer GUI. On both Windows and macOS doubles as the installer template — when invoked without args it extracts the embedded payload (via PE section or Mach-O segment) and runs the install.
+- `crates/macos` → `outto-macos` (`#![cfg(target_os = "macos")]`). macOS Config schema, install/uninstall pipelines, launchd/plist/symlinks/fonts/shell-rc actions, Authorization Services + `SMJobSubmit` self-elevation (Touch ID capable), Mach-O header reading, receipt-file detection, `MacosAction` enum with `RollbackAction` impl.
+- `crates/cli` → binary `outto`. Build-time tool. On Windows: packs to `.box`, embeds as PE section in `outto-gui.exe`, optionally wraps in SFX. On macOS: packs to `.box`, puts it in the `Contents/Resources` of the inner installer `.app`, built around `outto-gui`, optionally tars + zstd's it and wraps in an SFX `.app`.
+- `crates/gui` → binary `outto-gui` (iced). Cross-platform installer GUI. On both Windows and macOS doubles as the installer template — when invoked without args it extracts the embedded payload (from a PE section, or the app's `Contents/Resources`) and runs the install.
 - `crates/uninstall` → binary `outto-uninstall` (iced). Cross-platform uninstaller GUI.
 - `crates/sfx` → `outto-sfx` (Windows-only). PE self-extractor.
-- `crates/sfx-macos` → `outto-sfx-macos` (macOS-only). Mach-O self-extractor: reads `__OUTTO` segment, zstd-decompresses the tarballed installer `.app` to `$TMPDIR`, execs it.
+- `crates/sfx-macos` → `outto-sfx-macos` (macOS-only). Self-extractor: zstd-decompresses, from its `Contents/Resources`, the tarballed installer `.app` to `$TMPDIR`, execs it.
 
 `box-format` is a path dependency at `../../../box` (`divvun/box/`).
 
@@ -28,7 +28,7 @@ Dev iteration:
 ```
 cargo +nightly check --workspace
 cargo +nightly test -p outto-core
-cargo +nightly test -p outto-macos      # 49 tests; runs on macOS host
+cargo +nightly test -p outto-macos      # runs on macOS host; tests/bundles.rs installs for real in a temporary $HOME
 ```
 
 Release builds need nightly, `-Zbuild-std=std` and `-Zpanic-immediate-abort --config 'profile.release.panic="immediate-abort"'`; the release scripts pass all three. The manifest itself says `panic = "abort"` and uses no nightly Cargo feature, so stable Cargo can read it when another project, such as Pahkat, depends on an outto crate.
@@ -103,7 +103,8 @@ For actions that touch `/Library`, `/usr/local`, `/Library/LaunchDaemons`, etc. 
 - Edition 2024 on all crates, inherited via `[workspace.package]`. Dependency versions live in `[workspace.dependencies]` in the root `Cargo.toml`; member crates use `dep.workspace = true` and add per-crate features on top (e.g. `windows-sys`, `box-format`).
 - `.cargo/config.toml` forces `+crt-static` on `x86_64-pc-windows-msvc`.
 - Windows API calls go through `windows-sys` (not `windows`).
-- macOS .app bundles copied via `ditto` — never `fs::copy` / `cp -r`, which lose xattrs and resource forks.
+- macOS .app bundles copied via `ditto` — never `fs::copy` / `cp -r`, which lose xattrs and resource forks. `outto_macos::bundle` does it, and is the only place that puts a bundle in place or removes one: never at its own path, always by rename.
+- A `FileCopied` record on macOS can be of a folder (`bundle`). Anything that undoes, orphans or backs up a path must go through `outto_macos::bundle`, not `fs::remove_file`.
 - Mach-O payload embedding requires the binary to be **thin** (not fat/universal). Cargo defaults to thin; fat support would need a `lipo` step upstream.
 - Codesign *after* embedding: `outto build` embeds first, then invokes the `--sign` command so the signature covers the new segment.
 - macOS tests run on any macOS host without needing sudo — the elevation path is only exercised manually (`sudo cargo run` or double-click a real installer).

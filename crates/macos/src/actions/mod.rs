@@ -430,7 +430,7 @@ fn current_macos_version() -> InstallerResult<String> {
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
-fn should_include(
+pub(crate) fn should_include(
     entry_component: Option<&str>,
     selected_components: &Option<HashSet<String>>,
 ) -> bool {
