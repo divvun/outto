@@ -241,6 +241,8 @@ overwrite = "always"
 
 The new bundle is copied beside the installed one with `ditto`, which clones it instead of copying where the payload is on the same APFS volume, and the two are then exchanged in one step, so a program that reads it finds the old bundle or the new one, whole. On a volume that can't exchange folders, which APFS and HFS+ can, there is a moment when neither is there. The old bundle is kept beside the new one, as `.<name>.outto-new`, until the package's manifest, receipt and uninstaller are saved; if anything fails before that, the two change places again.
 
+Symlinks in a bundle stay symlinks, so a signed app with frameworks in it stays signed. `outto build` refuses one that is absolute, leads out of the bundle or has `..` after a name. A link in any other file or folder of the source, and on Windows in all of them, is packed as what it leads to.
+
 Uninstall moves the bundle out of sight and then deletes it with everything in it, including files the package did not put there. It never follows a link out of it. `preserve_on_uninstall`, `overwrite`, `only_if_dest_exists`, `skip_if_missing`, `delete_after_install` and `dest_name` work as for files, except that `overwrite` policies that compare modification times always replace. A bundle can't have `hash` or `excludes`.
 
 outto before December 2026 recorded a bundle as a file and could not uninstall it: the uninstaller such a package left ends with exit code 3, with the bundle and the uninstaller still there. Installing a package made with a newer outto over it replaces both, after which it uninstalls.

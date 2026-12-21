@@ -209,7 +209,7 @@ fn build_installer(
     let temp_box_path = temp_dir.path().join("payload.box");
 
     eprintln!("Packing payload...");
-    pack_payload(config_path, source_dir, &temp_box_path, &uninstall_exe)?;
+    pack_payload(config_path, source_dir, &temp_box_path, &uninstall_exe, &[])?;
 
     let box_size = fs::metadata(&temp_box_path)?.len();
     eprintln!(
@@ -344,7 +344,13 @@ fn build_installer(
     // 2. Pack payload: config + source/** + uninstall.app/**.
     let box_path = scratch.path().join("payload.box");
     eprintln!("Packing payload...");
-    pack_payload(config_path, source_dir, &box_path, &uninstall_app)?;
+    let bundles: Vec<&Path> = config
+        .files
+        .iter()
+        .filter(|f| f.bundle)
+        .map(|f| Path::new(&f.source))
+        .collect();
+    pack_payload(config_path, source_dir, &box_path, &uninstall_app, &bundles)?;
     let box_size = std::fs::metadata(&box_path)?.len();
     eprintln!(
         "Payload size: {} bytes ({:.1} MB)",

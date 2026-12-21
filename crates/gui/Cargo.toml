@@ -10,7 +10,6 @@ outto-core.workspace = true
 iced.workspace = true
 serde_json.workspace = true
 rfd.workspace = true
-box-format.workspace = true
 tempfile.workspace = true
 
 [target.'cfg(windows)'.dependencies]
@@ -19,7 +18,6 @@ windows-sys = { workspace = true, features = ["Win32_Storage_FileSystem", "Win32
 
 [target.'cfg(target_os = "macos")'.dependencies]
 outto-macos.workspace = true
-# Keep box-format available on macOS too for payload extraction in the GUI.
 objc2.workspace = true
 objc2-core-foundation.workspace = true
 objc2-foundation.workspace = true

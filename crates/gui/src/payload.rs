@@ -9,8 +9,6 @@ use std::fs;
 use std::io;
 use std::path::PathBuf;
 
-use box_format::sync::BoxReader;
-
 use crate::bridge::Config;
 
 /// Everything lives in a temporary directory registered with
@@ -69,22 +67,11 @@ pub fn extract_embedded_payload() -> Result<Option<ExtractedPayload>, Box<dyn st
         return Ok(None);
     };
 
-    let reader = BoxReader::open(&box_path).map_err(|e| {
-        io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!("Failed to open embedded payload: {e}"),
-        )
-    })?;
-
     let extract_dir = temp_dir.join("contents");
     fs::create_dir_all(&extract_dir)?;
 
-    reader.extract_all(&extract_dir).map_err(|e| {
-        io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!("Failed to extract payload: {e}"),
-        )
-    })?;
+    outto_core::archive::extract_payload(&box_path, &extract_dir)
+        .map_err(|e| io::Error::new(e.kind(), format!("Failed to extract payload: {e}")))?;
 
     let config_path = extract_dir.join("outto.toml");
     if !config_path.exists() {
