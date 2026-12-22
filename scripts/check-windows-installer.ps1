@@ -471,7 +471,7 @@ function Replaced {
     $key = Get-Item $registry -ErrorAction SilentlyContinue
     [ordered]@{
         'the shortcut'                    = (Get-FileHash -LiteralPath $shortcut -ErrorAction SilentlyContinue).Hash
-        'the number in the registry'      = if ($key) { "$($key.GetValue('Major')), $($key.GetValueKind('Major'))" }
+        'the number in the registry'      = $(if ($key) { "$($key.GetValue('Major')), $($key.GetValueKind('Major'))" })
         'who may change Outto Check\gone' = Sddl "$data\gone"
     }
 }
