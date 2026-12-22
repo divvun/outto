@@ -8,6 +8,7 @@ use outto_core::callbacks::{InstallerCallbacks, LogLevel};
 use outto_core::config::DirEntry;
 use outto_core::error::{InstallerError, InstallerResult};
 use outto_core::manifest::InstallManifest;
+use outto_core::system_program::system_program;
 
 /// Apply Windows ACLs (`icacls`) declared in a `DirEntry`'s `permissions` list.
 ///
@@ -55,12 +56,15 @@ fn apply_permission(
         }
     };
 
-    let output = std::process::Command::new("icacls")
-        .arg(path.as_os_str())
-        .arg("/grant")
-        .arg(format!("{identity}:{access_flag}"))
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()
+    let output = system_program("icacls.exe")
+        .and_then(|icacls| {
+            std::process::Command::new(icacls)
+                .arg(path.as_os_str())
+                .arg("/grant")
+                .arg(format!("{identity}:{access_flag}"))
+                .creation_flags(CREATE_NO_WINDOW)
+                .output()
+        })
         .map_err(|e| InstallerError::DirOp {
             path: path.to_path_buf(),
             source: e,

@@ -1684,6 +1684,7 @@ dependencies = [
  "box-format",
  "dunce",
  "glob",
+ "libc",
  "semver",
  "serde",
  "serde_json",
@@ -1733,6 +1734,7 @@ dependencies = [
 name = "outto-sfx"
 version = "0.1.0"
 dependencies = [
+ "outto-windows",
  "tauri-winres",
  "windows-sys 0.61.2",
  "zstd",

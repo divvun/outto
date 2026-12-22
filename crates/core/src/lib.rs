@@ -15,9 +15,12 @@ pub mod callbacks;
 pub mod config;
 pub mod error;
 pub mod exit;
+pub mod handed_over;
 pub mod logfile;
 pub mod manifest;
 pub mod progress;
+#[cfg(windows)]
+pub mod system_program;
 
 /// The version of this outto build: CI's full build version
 /// (`0.1.0-dev.20261020T143317Z+build.12`) when it set `OUTTO_BUILD_VERSION`,

@@ -23,6 +23,7 @@ pub mod macho;
 pub mod manifest;
 pub mod ownership;
 pub mod paths;
+pub mod trust;
 pub mod uninstall;
 
 #[cfg(test)]
@@ -87,9 +88,6 @@ pub fn install(
                 .into(),
         ));
     };
-
-    // Decide scope by inspecting the install path.
-    let scope = classify_scope(&install_dir);
 
     // If we need admin rights and aren't root, re-run this command line as a
     // root launchd job and report its result as ours.
@@ -171,7 +169,13 @@ pub fn install(
     }
     install_manifest.uninstall_hooks = Some(uninstall_hooks);
 
-    let base = receipt_base_for(&scope);
+    // What root installs only root may say how to remove.
+    let scope = if elevation::is_root() {
+        "system"
+    } else {
+        "user"
+    };
+    let base = receipt_base_for(scope);
     let result = actions::execute_install(
         config,
         &options.source_dir,
@@ -205,7 +209,7 @@ pub fn install(
             version: config.package.version.clone(),
             install_dir: install_dir.clone(),
             depends_on: config.package.depends_on.clone(),
-            scope: scope.clone(),
+            scope: scope.to_string(),
         };
         save_record(
             &base,
@@ -540,26 +544,6 @@ fn inherit_from_previous(
         MacosAction::DirectoryCreated { path } => Some(path.as_path()),
         _ => None,
     });
-}
-
-fn classify_scope(install_dir: &std::path::Path) -> String {
-    let s = install_dir.to_string_lossy();
-    if s.starts_with("/Library")
-        || s.starts_with("/usr/local")
-        || s.starts_with("/System")
-        || s.starts_with("/Applications")
-    {
-        // /Applications is writable for the current user on most setups, so
-        // treat it as user scope if HOME-adjacent, system otherwise.
-        // Simplification: if we had to elevate, scope is system.
-        if elevation::is_root() {
-            "system".to_string()
-        } else {
-            "user".to_string()
-        }
-    } else {
-        "user".to_string()
-    }
 }
 
 fn receipt_base_for(scope: &str) -> PathBuf {

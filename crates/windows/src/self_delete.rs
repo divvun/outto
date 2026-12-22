@@ -15,9 +15,9 @@ use std::io;
 use std::os::windows::ffi::OsStrExt;
 use std::path::{Component, Path, Prefix};
 
+use outto_core::system_program::system_program;
 use windows_sys::Win32::Foundation::CloseHandle;
 use windows_sys::Win32::Storage::FileSystem::{MOVEFILE_DELAY_UNTIL_REBOOT, MoveFileExW};
-use windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW;
 use windows_sys::Win32::System::Threading::{
     CREATE_BREAKAWAY_FROM_JOB, CREATE_NO_WINDOW, CreateProcessW, PROCESS_INFORMATION, STARTUPINFOW,
 };
@@ -97,12 +97,15 @@ fn on_drive(dir: &Path) -> bool {
 /// name is checked to be only ASCII letters, digits, `-` and `.`, so the
 /// command line needs no quoting.
 fn start_helper(dir: &Path, name: &str) -> io::Result<u32> {
-    let cmd = system_dir()?.join("cmd.exe");
-    // `/d` skips AutoRun commands; `ping` waits a second between attempts.
+    let cmd = system_program("cmd.exe")?;
+    // `/d` skips AutoRun commands; `ping` waits a second between attempts. By
+    // its name alone it would first be looked for in `dir`, where any program
+    // of the user's may have put one.
     let command_line = format!(
         "\"{}\" /d /q /c for /l %i in (1,1,60) do @(del /f /q {name} >nul 2>&1 & \
-         if exist {name} (ping -n 2 127.0.0.1 >nul) else exit)",
-        cmd.display()
+         if exist {name} ({} -n 2 127.0.0.1 >nul) else exit)",
+        cmd.display(),
+        system_program("ping.exe")?.display()
     );
     let mut command_line = wide(OsStr::new(&command_line));
     let application = wide(cmd.as_os_str());
@@ -143,15 +146,6 @@ fn start_helper(dir: &Path, name: &str) -> io::Result<u32> {
         last_error = Some(io::Error::last_os_error());
     }
     Err(last_error.unwrap())
-}
-
-fn system_dir() -> io::Result<std::path::PathBuf> {
-    let mut buf = [0u16; 260];
-    let len = unsafe { GetSystemDirectoryW(buf.as_mut_ptr(), buf.len() as u32) } as usize;
-    if len == 0 || len >= buf.len() {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(String::from_utf16_lossy(&buf[..len]).into())
 }
 
 fn delete_at_restart(path: &Path) -> io::Result<()> {

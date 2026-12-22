@@ -75,7 +75,7 @@ pub fn with_windows_env(mut resolver: VariableResolver) -> VariableResolver {
 
 /// `SHGetKnownFolderPath` for the process token's user, without requiring
 /// the folder to exist (the shortcut action creates it).
-fn known_folder(id: &GUID) -> Option<String> {
+pub(crate) fn known_folder(id: &GUID) -> Option<String> {
     use windows_sys::Win32::System::Com::CoTaskMemFree;
 
     let mut path: windows_sys::core::PWSTR = std::ptr::null_mut();

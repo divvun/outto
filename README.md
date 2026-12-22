@@ -249,7 +249,7 @@ outto before December 2026 recorded a bundle as a file and could not uninstall i
 
 ### Who owns what is installed (macOS)
 
-An installer that runs as root gives the files, folders, bundles and system fonts it installs to `root:wheel` and takes away everyone else's write access, except in a home folder, which it leaves alone. The uninstaller is root's too. Installing over a package corrects what an older outto left to the user who ran it. A package that wants something else says so with `owner` or `permissions` in a `[[dirs]]` entry, whose path may be a bundle or a folder in one, or changes it in an `after_install` command.
+An installer that runs as root gives the files, folders, bundles and system fonts it installs to `root:wheel` and takes away everyone else's write access, except in a home folder, which it leaves alone. The uninstaller is root's too. Installing over a package corrects what an older outto left to the user who ran it. What root installs is also what the user opened: another program of theirs can't put something else in its place while they type their password. If one has, the installer says so and changes nothing. A package that wants something else says so with `owner` or `permissions` in a `[[dirs]]` entry, whose path may be a bundle or a folder in one, or changes it in an `after_install` command.
 
 ### Apple silicon and Intel
 
@@ -291,6 +291,7 @@ outto refuses a manifest with a section or key it does not know, for its platfor
 ## Known gaps
 
 - Fonts, on both systems, and on macOS a file or link target that a `[[symlinks]]` entry replaces, are written over with no backup, so a failed install does not bring the old one back.
+- On Windows, an elevated installer still loads DLLs that Windows does not list as its own from the folder it is in, such as Downloads, and takes `#{sys}`, `#{win}`, `#{pf}` and `#{commonappdata}` from the environment, which the user can change.
 - On Windows, a failure after the files are in place, while the manifest, the uninstaller or the Add/Remove Programs entry is written, is reported but not rolled back.
 - These keys are accepted, but nothing reads them yet:
   - both: `logging.*` (use `/LOG`), `upgrade.preserve`, `uninstall.remove_app_dir`, `uninstall.extra_dirs`, `uninstall.extra_files`, and `exclusive` in `[[components]]`. The install directory goes with the package once it is empty, whatever `remove_app_dir` says.

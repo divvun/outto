@@ -48,12 +48,18 @@ fn main() {
         very_silent,
         no_cancel,
         progress_file,
+        started_by,
         log,
     } = parse_args(args.get(1..).unwrap_or_default()).unwrap_or_else(|e| fatal_error(&e));
 
     if let Some(value) = &log {
         // An elevated child appends to the log its parent opened.
-        outto_core::logfile::start(value.as_deref(), "Uninstall", progress_file.is_some());
+        outto_core::logfile::start(
+            value.as_deref(),
+            "Uninstall",
+            progress_file.is_some(),
+            started_by,
+        );
         outto_core::logfile::write(
             outto_core::LogLevel::Info,
             &format!(
@@ -101,7 +107,12 @@ fn main() {
     // /VERYSILENT: no GUI
     if very_silent {
         relocate_self();
-        let result = run_headless(progress_file.as_deref(), &install_dir, &package_id);
+        let result = run_headless(
+            progress_file.as_deref(),
+            started_by,
+            &install_dir,
+            &package_id,
+        );
         outto_core::logfile::write_result("Uninstallation", &result);
         match result {
             Ok(()) => {
@@ -142,6 +153,9 @@ struct Options {
     very_silent: bool,
     no_cancel: bool,
     progress_file: Option<PathBuf>,
+    /// On macOS, the user an elevated child was started by, whose the
+    /// progress file and the log are.
+    started_by: Option<u32>,
     log: Option<Option<String>>,
 }
 
@@ -189,6 +203,9 @@ fn parse_args(args: &[String]) -> Result<Options, String> {
         } else if arg == "--progress-file" {
             i += 1;
             options.progress_file = args.get(i).map(PathBuf::from);
+        } else if arg == "--started-by" {
+            i += 1;
+            options.started_by = args.get(i).and_then(|uid| uid.parse().ok());
         } else {
             return Err(format!(
                 "Unknown argument: {arg}\n\nUsage: outto-uninstall --dir <install_path> [--silent | --very-silent] [--suppress-msgboxes] [--no-cancel] [/LOG[=path]] [--progress-file <path>]\n       outto-uninstall --version\n\nThe Inno Setup switches /SILENT, /VERYSILENT, /SUPPRESSMSGBOXES, /NORESTART, /SP-, /NOCANCEL and /DIR= are accepted too."
@@ -206,11 +223,12 @@ fn parse_args(args: &[String]) -> Result<Options, String> {
 /// console output.
 fn run_headless(
     progress_file: Option<&std::path::Path>,
+    started_by: Option<u32>,
     install_dir: &std::path::Path,
     package_id: &str,
 ) -> Result<(), Failure> {
     if let Some(path) = progress_file {
-        let cb = match outto_core::progress::FileProgressCallbacks::create(path) {
+        let cb = match outto_core::progress::FileProgressCallbacks::create(path, started_by) {
             Ok(cb) => cb,
             Err(e) => {
                 return Err(Failure::failed(format!(

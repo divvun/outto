@@ -13,7 +13,6 @@ fn main() {
 mod imp {
     use std::ffi::c_void;
     use std::fs;
-    use std::io::{self, Read, Seek, SeekFrom};
     use std::path::Path;
 
     const SECTION_NAME: &str = ".outto";
@@ -60,22 +59,16 @@ mod imp {
     }
 
     fn run() -> Result<(), Box<dyn std::error::Error>> {
-        let exe_path = std::env::current_exe()?;
-
-        let (offset, size) =
-            find_section(&exe_path, SECTION_NAME)?.ok_or("No embedded installer found")?;
-
-        let mut exe_file = fs::File::open(&exe_path)?;
-        exe_file.seek(SeekFrom::Start(offset))?;
-        let mut compressed = vec![0u8; size as usize];
-        exe_file.read_exact(&mut compressed)?;
-        drop(exe_file);
+        let compressed =
+            outto_windows::pe::own_section(SECTION_NAME).ok_or("No embedded installer found")?;
 
         eprintln!("Decompressing installer...");
-        let temp_path =
-            std::env::temp_dir().join(format!("outto-installer-{}.exe", std::process::id()));
+        // This program is elevated, so what it runs must not be in %TEMP%,
+        // where any program of the user's could change it first.
+        let temp_dir = outto_windows::private_dir::create("sfx-")?;
+        let temp_path = temp_dir.join("installer.exe");
         {
-            let mut decoder = zstd::Decoder::new(&compressed[..])?;
+            let mut decoder = zstd::Decoder::new(compressed)?;
             let mut out_file = fs::File::create(&temp_path)?;
             std::io::copy(&mut decoder, &mut out_file)?;
         }
@@ -86,19 +79,22 @@ mod imp {
         let exit_code = launch_and_wait(&temp_path, &args);
         eprintln!("Installer exited with code {exit_code}");
 
-        if fs::remove_file(&temp_path).is_err() {
-            use std::ffi::OsStr;
-            use std::os::windows::ffi::OsStrExt;
-            let wide: Vec<u16> = OsStr::new(&temp_path)
-                .encode_wide()
-                .chain(std::iter::once(0))
-                .collect();
-            unsafe {
-                windows_sys::Win32::Storage::FileSystem::MoveFileExW(
-                    wide.as_ptr(),
-                    std::ptr::null(),
-                    windows_sys::Win32::Storage::FileSystem::MOVEFILE_DELAY_UNTIL_REBOOT,
-                );
+        if fs::remove_dir_all(&temp_dir).is_err() {
+            // The file before the folder, which has to be empty by then.
+            for path in [&temp_path, &temp_dir] {
+                use std::os::windows::ffi::OsStrExt;
+                let wide: Vec<u16> = path
+                    .as_os_str()
+                    .encode_wide()
+                    .chain(std::iter::once(0))
+                    .collect();
+                unsafe {
+                    windows_sys::Win32::Storage::FileSystem::MoveFileExW(
+                        wide.as_ptr(),
+                        std::ptr::null(),
+                        windows_sys::Win32::Storage::FileSystem::MOVEFILE_DELAY_UNTIL_REBOOT,
+                    );
+                }
             }
         }
 
@@ -170,69 +166,6 @@ mod imp {
 
             exit_code as i32
         }
-    }
-
-    fn find_section(exe_path: &Path, section_name: &str) -> io::Result<Option<(u64, u64)>> {
-        let mut f = fs::File::open(exe_path)?;
-
-        f.seek(SeekFrom::Start(0))?;
-        let dos_magic = read_u16(&mut f)?;
-        if dos_magic != 0x5A4D {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, "Not a PE file"));
-        }
-
-        f.seek(SeekFrom::Start(0x3C))?;
-        let e_lfanew = read_u32(&mut f)? as u64;
-
-        f.seek(SeekFrom::Start(e_lfanew))?;
-        if read_u32(&mut f)? != 0x00004550 {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, "Not a PE file"));
-        }
-
-        let coff_offset = e_lfanew + 4;
-        f.seek(SeekFrom::Start(coff_offset))?;
-        let _machine = read_u16(&mut f)?;
-        let num_sections = read_u16(&mut f)?;
-
-        f.seek(SeekFrom::Start(coff_offset + 16))?;
-        let opt_header_size = read_u16(&mut f)?;
-
-        let section_table = coff_offset + 20 + opt_header_size as u64;
-
-        let mut name_bytes = [0u8; 8];
-        let target = {
-            let mut b = [0u8; 8];
-            let src = section_name.as_bytes();
-            b[..src.len().min(8)].copy_from_slice(&src[..src.len().min(8)]);
-            b
-        };
-
-        for i in 0..num_sections as u64 {
-            f.seek(SeekFrom::Start(section_table + i * 40))?;
-            f.read_exact(&mut name_bytes)?;
-
-            if name_bytes == target {
-                let vsize = read_u32(&mut f)?;
-                let _vaddr = read_u32(&mut f)?;
-                let _raw_size = read_u32(&mut f)?;
-                let raw_ptr = read_u32(&mut f)?;
-                return Ok(Some((raw_ptr as u64, vsize as u64)));
-            }
-        }
-
-        Ok(None)
-    }
-
-    fn read_u16(f: &mut fs::File) -> io::Result<u16> {
-        let mut buf = [0u8; 2];
-        f.read_exact(&mut buf)?;
-        Ok(u16::from_le_bytes(buf))
-    }
-
-    fn read_u32(f: &mut fs::File) -> io::Result<u32> {
-        let mut buf = [0u8; 4];
-        f.read_exact(&mut buf)?;
-        Ok(u32::from_le_bytes(buf))
     }
 
     /// Whether the installer was asked to show no message boxes, with the

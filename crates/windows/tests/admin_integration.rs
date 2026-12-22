@@ -1529,6 +1529,22 @@ mod package_log {
         );
     }
 
+    /// What an elevated installer unpacks and runs is in a folder like the
+    /// logs', not in `%TEMP%`.
+    #[test]
+    #[ignore]
+    fn test_admin_private_dir_is_secured() {
+        super::assert_admin();
+        let dir = outto_windows::private_dir::create("test-").unwrap();
+        assert_eq!(dir.parent().unwrap(), Scope::Machine.dir().unwrap());
+        assert_secured(&dir);
+        assert_secured(dir.parent().unwrap());
+        std::fs::write(dir.join("installer.exe"), "MZ").unwrap();
+        let file_acl = icacls(&dir.join("installer.exe"));
+        assert!(file_acl.contains(r"BUILTIN\Users:(I)(RX)"), "{file_acl}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     #[ignore]
     fn test_admin_package_log_dir_is_created_secured() {

@@ -57,7 +57,7 @@ fn check_single(check: &crate::config::PrerequisiteCheck) -> InstallerResult<boo
 
     if let Some(ref cmd) = check.command {
         let output = shell_command(cmd)
-            .output()
+            .and_then(|mut command| command.output())
             .map_err(|e| InstallerError::CommandExec {
                 command: cmd.clone(),
                 message: format!("prerequisite check failed: {e}"),
@@ -68,20 +68,20 @@ fn check_single(check: &crate::config::PrerequisiteCheck) -> InstallerResult<boo
     Ok(false)
 }
 
-fn shell_command(cmd: &str) -> Command {
+fn shell_command(cmd: &str) -> std::io::Result<Command> {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         // CREATE_NO_WINDOW: a check runs silently, not in a console window.
-        let mut c = Command::new("cmd");
+        let mut c = Command::new(crate::system_program::system_program("cmd.exe")?);
         c.args(["/C", cmd]).creation_flags(0x08000000);
-        c
+        Ok(c)
     }
     #[cfg(not(windows))]
     {
         let mut c = Command::new("sh");
         c.args(["-c", cmd]);
-        c
+        Ok(c)
     }
 }
 

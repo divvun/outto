@@ -27,9 +27,9 @@ pub struct CliFlags {
     /// --progress-file <path> — with /VERYSILENT, append JSON-line progress
     /// events to this file (see `outto_core::progress`)
     pub progress_file: Option<PathBuf>,
-    /// --uninstall-app <path> — internal: pre-extracted uninstaller to copy
-    /// into the receipt (set by the parent GUI when spawning an elevated child)
-    pub uninstall_app: Option<PathBuf>,
+    /// --started-by <uid> — internal: on macOS, the user an elevated child
+    /// was started by, whose the progress file and the log are
+    pub started_by: Option<u32>,
 }
 
 #[derive(Debug)]
@@ -181,9 +181,9 @@ fn parse_flags(
         } else if arg == "--progress-file" {
             i += 1;
             flags.progress_file = rest.get(i).map(PathBuf::from);
-        } else if arg == "--uninstall-app" {
+        } else if arg == "--started-by" {
             i += 1;
-            flags.uninstall_app = rest.get(i).map(PathBuf::from);
+            flags.started_by = rest.get(i).and_then(|uid| uid.parse().ok());
         } else {
             return Err(format!("Unknown argument: {arg}\n{}", usage()));
         }
@@ -252,17 +252,9 @@ mod tests {
 
     #[test]
     fn test_internal_elevation_flags() {
-        let flags = parse(&[
-            "--progress-file",
-            "/tmp/p.jsonl",
-            "--uninstall-app",
-            "/tmp/uninstall.app",
-        ]);
+        let flags = parse(&["--progress-file", "/tmp/p.jsonl", "--started-by", "501"]);
         assert_eq!(flags.progress_file, Some(PathBuf::from("/tmp/p.jsonl")));
-        assert_eq!(
-            flags.uninstall_app,
-            Some(PathBuf::from("/tmp/uninstall.app"))
-        );
+        assert_eq!(flags.started_by, Some(501));
     }
 }
 

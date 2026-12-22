@@ -34,6 +34,7 @@ use windows_sys::Win32::Storage::FileSystem::{
     FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, GetFileInformationByHandle,
     READ_CONTROL, WRITE_DAC, WRITE_OWNER,
 };
+use windows_sys::Win32::UI::Shell::FOLDERID_ProgramData;
 
 /// The all-users log directory's security: owned by Administrators, and a
 /// DACL that inherits nothing from `%ProgramData%`, giving SYSTEM and
@@ -60,14 +61,16 @@ impl Scope {
         }
     }
 
+    /// Asked of Windows for all users': in the environment, the user can set
+    /// `%ProgramData%` to a folder of their own.
     pub fn dir(self) -> Option<PathBuf> {
-        let variable = match self {
-            Self::Machine => "ProgramData",
-            Self::User => "LOCALAPPDATA",
+        let dir = match self {
+            Self::Machine => crate::paths::known_folder(&FOLDERID_ProgramData).map(PathBuf::from),
+            Self::User => std::env::var_os("LOCALAPPDATA")
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from),
         };
-        std::env::var_os(variable)
-            .filter(|v| !v.is_empty())
-            .map(|v| PathBuf::from(v).join("outto"))
+        dir.map(|dir| dir.join("outto"))
     }
 }
 
@@ -125,25 +128,31 @@ fn no_dir(scope: Scope) -> io::Error {
     )
 }
 
-/// Create `dir` with [`MACHINE_DIR_SDDL`]'s security, or give an existing
-/// one that security, unless it is a link to somewhere else.
-fn secure_dir(dir: &Path) -> io::Result<()> {
+/// Create `dir` with [`MACHINE_DIR_SDDL`]'s security. Fails if it exists.
+pub(crate) fn create_secured(dir: &Path) -> io::Result<()> {
     let descriptor = SecurityDescriptor::from_sddl(MACHINE_DIR_SDDL)?;
-    if let Some(parent) = dir.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
     let attributes = SECURITY_ATTRIBUTES {
         nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
         lpSecurityDescriptor: descriptor.0,
         bInheritHandle: 0,
     };
-    if unsafe { CreateDirectoryW(to_wide(dir).as_ptr(), &attributes) } != 0 {
-        return Ok(());
+    if unsafe { CreateDirectoryW(to_wide(dir).as_ptr(), &attributes) } == 0 {
+        return Err(io::Error::last_os_error());
     }
-    let err = io::Error::last_os_error();
-    if err.raw_os_error() != Some(ERROR_ALREADY_EXISTS as i32) {
-        return Err(err);
+    Ok(())
+}
+
+/// Create `dir` with [`MACHINE_DIR_SDDL`]'s security, or give an existing
+/// one that security, unless it is a link to somewhere else.
+pub(crate) fn secure_dir(dir: &Path) -> io::Result<()> {
+    if let Some(parent) = dir.parent() {
+        std::fs::create_dir_all(parent)?;
     }
+    match create_secured(dir) {
+        Err(e) if e.raw_os_error() == Some(ERROR_ALREADY_EXISTS as i32) => {}
+        created => return created,
+    }
+    let descriptor = SecurityDescriptor::from_sddl(MACHINE_DIR_SDDL)?;
 
     // Anyone could have made it first. Through a handle to the directory
     // itself, never what a link in its place points to, check what it is,

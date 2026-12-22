@@ -45,6 +45,18 @@ pub fn system_receipt_base() -> PathBuf {
     PathBuf::from(SYSTEM_RECEIPT_BASE)
 }
 
+/// Where this process may find receipts, and their scope: the user's own
+/// before everyone's. Root looks only at everyone's: any program of the
+/// user's can write to `$HOME`, and a manifest there, which says what to
+/// delete and which commands to run, would be carried out as root.
+pub(crate) fn receipt_bases() -> Vec<(PathBuf, &'static str)> {
+    let user = user_receipt_base().filter(|_| !crate::elevation::is_root());
+    user.map(|base| (base, "user"))
+        .into_iter()
+        .chain([(system_receipt_base(), "system")])
+        .collect()
+}
+
 /// Matches the `ExistingInstall` type the Windows backend exposes so host code
 /// can treat both the same way in upgrade-detection logic.
 #[derive(Debug, Clone)]
@@ -56,9 +68,10 @@ pub struct ExistingInstall {
     pub scope: String,
 }
 
-/// Look up an existing install by package id. Checks user scope first, then system.
+/// Look up an existing install by package id: the user's own, then everyone's.
+/// Root sees only everyone's.
 pub fn detect_existing_install(package_id: &str) -> InstallerResult<Option<ExistingInstall>> {
-    if let Some(base) = user_receipt_base() {
+    for (base, _) in receipt_bases() {
         if let Some(r) = read_receipt(&base.join(package_id))? {
             return Ok(Some(ExistingInstall {
                 install_dir: r.install_dir,
@@ -67,15 +80,6 @@ pub fn detect_existing_install(package_id: &str) -> InstallerResult<Option<Exist
                 scope: r.scope,
             }));
         }
-    }
-    let sys = system_receipt_base().join(package_id);
-    if let Some(r) = read_receipt(&sys)? {
-        return Ok(Some(ExistingInstall {
-            install_dir: r.install_dir,
-            version: Some(r.version),
-            display_name: Some(r.display_name),
-            scope: r.scope,
-        }));
     }
     Ok(None)
 }
@@ -89,16 +93,15 @@ pub struct InstalledPackageInfo {
     pub scope: String,
 }
 
-/// Return every outto-managed package receipt found on disk (user + system),
-/// de-duplicated on package id (user-scope takes precedence).
+/// Return every outto-managed package receipt [`detect_existing_install`]
+/// looks at, de-duplicated on package id (user-scope takes precedence).
 pub fn enumerate_outto_packages() -> Vec<InstalledPackageInfo> {
     let mut out = Vec::new();
     let mut seen = std::collections::HashSet::new();
 
-    if let Some(base) = user_receipt_base() {
-        collect_from(&base, "user", &mut out, &mut seen);
+    for (base, scope) in receipt_bases() {
+        collect_from(&base, scope, &mut out, &mut seen);
     }
-    collect_from(&system_receipt_base(), "system", &mut out, &mut seen);
 
     out
 }

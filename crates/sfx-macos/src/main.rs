@@ -1,8 +1,8 @@
 //! Mach-O self-extractor for `outto` macOS installers.
 //!
 //! Reads `Contents/Resources/payload.tar.zst` relative to our own Mach-O
-//! (`Contents/MacOS/sfx`), zstd-decompresses the tarball to
-//! `$TMPDIR/outto-installer-<pid>.app/`, execs the inner installer's
+//! (`Contents/MacOS/sfx`), zstd-decompresses the tarball to a new folder in
+//! `$TMPDIR`, execs the inner installer's
 //! `Contents/MacOS/<name>` binary, waits, and cleans up.
 //!
 //! The payload lives in Resources rather than a custom Mach-O segment so
@@ -38,10 +38,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         return Err(format!("No embedded payload: expected {}", payload_path.display()).into());
     }
 
-    let pid = std::process::id();
-    let tmp = std::env::temp_dir().join(format!("outto-installer-{pid}.app"));
-    let _ = fs::remove_dir_all(&tmp);
-    fs::create_dir_all(&tmp)?;
+    let tmp = outto_macos::trust::temp_dir("outto-installer-")?;
 
     eprintln!("Decompressing installer...");
     let compressed = fs::File::open(&payload_path)?;

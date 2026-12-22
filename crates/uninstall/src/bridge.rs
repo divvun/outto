@@ -121,32 +121,21 @@ pub fn spawn_elevated_uninstall(
     prompt: platform::elevation::AuthPrompt,
     queue: BridgeQueue,
 ) {
-    use std::ffi::OsString;
-
     use outto_core::progress::StreamEvent;
-    use platform::elevation::{ElevatedOutcome, run_elevated_with_progress};
+    use platform::elevation::{ElevatedOutcome, run_elevated};
 
     std::thread::spawn(move || {
         let run = || -> Result<ElevatedOutcome, String> {
-            let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-            let tmp = tempfile::Builder::new()
-                .prefix("outto-elevated")
-                .tempdir()
-                .map_err(|e| e.to_string())?;
-            let progress_path = tmp.path().join("progress.jsonl");
-
-            let mut argv: Vec<OsString> = vec!["--very-silent".into()];
+            let mut args = vec!["--very-silent".to_string()];
             if !install_dir.as_os_str().is_empty() {
-                argv.push("--dir".into());
-                argv.push(install_dir.clone().into());
+                args.push("--dir".into());
+                args.push(install_dir.display().to_string());
             }
             if let Some(log) = outto_core::logfile::path() {
-                argv.push(format!("/LOG={}", log.display()).into());
+                args.push(format!("/LOG={}", log.display()));
             }
-            argv.push("--progress-file".into());
-            argv.push(progress_path.clone().into());
 
-            run_elevated_with_progress(&exe, &argv, &progress_path, &prompt, |ev| {
+            run_elevated(args, &prompt, |ev| {
                 let event = match ev {
                     StreamEvent::Progress {
                         phase,

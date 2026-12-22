@@ -79,16 +79,9 @@ pub fn uninstall_needs_elevation(package_id: &str) -> bool {
 }
 
 fn find_receipt_base(package_id: &str) -> Option<(PathBuf, &'static str)> {
-    if let Some(user) = detect::user_receipt_base() {
-        if user.join(package_id).join("receipt.json").exists() {
-            return Some((user, "user"));
-        }
-    }
-    let sys = detect::system_receipt_base();
-    if sys.join(package_id).join("receipt.json").exists() {
-        return Some((sys, "system"));
-    }
-    None
+    detect::receipt_bases()
+        .into_iter()
+        .find(|(base, _)| base.join(package_id).join("receipt.json").exists())
 }
 
 /// Return packages that depend on `target_id`, in leaf-first topological order.

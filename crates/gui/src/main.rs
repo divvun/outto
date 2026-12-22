@@ -63,7 +63,12 @@ fn main() {
             _ => "Setup",
         };
         // An elevated child appends to the log its parent opened.
-        outto_core::logfile::start(log.as_deref(), kind, args.flags.progress_file.is_some());
+        outto_core::logfile::start(
+            log.as_deref(),
+            kind,
+            args.flags.progress_file.is_some(),
+            args.flags.started_by,
+        );
         outto_core::logfile::write(
             outto_core::LogLevel::Info,
             &format!(
@@ -107,10 +112,9 @@ fn run_embedded_install(flags: cli::CliFlags) {
     run_install_inner(
         flags,
         payload.config,
-        payload.config_path,
         payload.source_dir,
         payload.license_text,
-        Some(payload.uninstall_exe),
+        payload.uninstall_exe,
     );
 }
 
@@ -145,15 +149,7 @@ fn run_install(flags: cli::CliFlags, config_path: PathBuf, source_dir: PathBuf) 
         }
     });
 
-    let uninstall_exe = flags.uninstall_app.clone().or_else(find_uninstaller);
-    run_install_inner(
-        flags,
-        config,
-        config_path,
-        source_dir,
-        license_text,
-        uninstall_exe,
-    );
+    run_install_inner(flags, config, source_dir, license_text, find_uninstaller());
 }
 
 /// Run a headless (`/VERYSILENT`) operation with the right callbacks: JSON
@@ -162,11 +158,11 @@ fn run_install(flags: cli::CliFlags, config_path: PathBuf, source_dir: PathBuf) 
 /// otherwise plain console output. Returns whether the operation requested a
 /// system restart.
 fn run_headless(
-    progress_file: Option<&std::path::Path>,
+    flags: &cli::CliFlags,
     op: impl FnOnce(&dyn outto_core::InstallerCallbacks) -> Result<(), outto_core::InstallerError>,
 ) -> Result<bool, Failure> {
-    if let Some(path) = progress_file {
-        let cb = match outto_core::progress::FileProgressCallbacks::create(path) {
+    if let Some(path) = &flags.progress_file {
+        let cb = match outto_core::progress::FileProgressCallbacks::create(path, flags.started_by) {
             Ok(cb) => cb,
             Err(e) => {
                 return Err(Failure::failed(format!(
@@ -187,7 +183,6 @@ fn run_headless(
 fn run_install_inner(
     flags: cli::CliFlags,
     config: Config,
-    config_path: PathBuf,
     source_dir: PathBuf,
     license_text: Option<String>,
     uninstall_exe: Option<PathBuf>,
@@ -238,9 +233,7 @@ fn run_install_inner(
             close_apps: !flags.no_close_apps,
         };
 
-        let result = run_headless(flags.progress_file.as_deref(), |cb| {
-            platform::install(&config, &options, cb)
-        });
+        let result = run_headless(&flags, |cb| platform::install(&config, &options, cb));
         outto_core::logfile::write_result("Installation", &result.as_ref().map(|_| ()));
         match result {
             Ok(false) => {
@@ -276,7 +269,6 @@ fn run_install_inner(
     let state = AppState::new(
         AppMode::Install,
         config,
-        config_path,
         flags,
         license_text,
         source_dir,
@@ -300,7 +292,7 @@ fn run_uninstall(flags: cli::CliFlags, install_dir: PathBuf) {
     );
 
     if flags.very_silent {
-        let result = run_headless(flags.progress_file.as_deref(), |cb| {
+        let result = run_headless(&flags, |cb| {
             platform::uninstall_package(&install_dir, &config.package.id, cb)
         });
         outto_core::logfile::write_result("Uninstallation", &result.as_ref().map(|_| ()));
@@ -319,7 +311,6 @@ fn run_uninstall(flags: cli::CliFlags, install_dir: PathBuf) {
     let state = AppState::new(
         AppMode::Uninstall,
         config,
-        PathBuf::new(),
         flags,
         None,
         PathBuf::new(),

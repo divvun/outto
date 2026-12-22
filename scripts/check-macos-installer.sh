@@ -122,6 +122,12 @@ assert_installed() {
     universal "$UNINSTALLER"
 }
 
+uninstall() {
+    arch "-$1" "$UNINSTALLER" --very-silent
+    [[ ! -e "$RECORDS" ]] || fail "$RECORDS is left"
+    [[ ! -e "$SERVICES" ]] || fail "$SERVICES is left"
+}
+
 for name in bin/outto libexec/outto-gui libexec/outto-uninstall libexec/outto-sfx-macos; do
     universal "$TOOLKIT/$name"
 done
@@ -149,8 +155,18 @@ for arch in "${ARCHS[@]}"; do
     assert_installed 2.0.0
 
     echo "==> $arch: uninstalling"
-    arch "-$arch" "$UNINSTALLER" --very-silent
-    [[ ! -e "$RECORDS" ]] || fail "$RECORDS is left"
-    [[ ! -e "$SERVICES" ]] || fail "$SERVICES is left"
+    uninstall "$arch"
+
+    # What crates/macos/src/trust.rs has root run: the program and its payload,
+    # copied out of the app without anything else of it.
+    echo "==> $arch: installing from a bare copy"
+    bare="$TMP/bare-$arch/Contents"
+    mkdir -p "$bare/MacOS" "$bare/Resources"
+    cat "$TMP/1.0.0.app/Contents/MacOS/installer" > "$bare/MacOS/installer"
+    cat "$TMP/1.0.0.app/Contents/Resources/payload.box" > "$bare/Resources/payload.box"
+    chmod 700 "$bare/MacOS/installer"
+    arch "-$arch" "$bare/MacOS/installer" --very-silent
+    assert_installed 1.0.0
+    uninstall "$arch"
 done
 echo "==> Passed on ${ARCHS[*]}"

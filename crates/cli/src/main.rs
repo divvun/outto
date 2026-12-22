@@ -562,7 +562,7 @@ fn info_plist(
 
 /// Tar up a directory tree with a flat archive layout — `src`'s *contents*
 /// become the tarball's root, not `src` itself. The SFX stub unpacks into
-/// a fresh `$TMPDIR/outto-installer-<pid>.app/` and expects to find
+/// a fresh folder in `$TMPDIR` and expects to find
 /// `Contents/MacOS/...` directly, no extra nesting.
 #[cfg(target_os = "macos")]
 fn tar_directory(src: &Path, output: &Path) -> Result<(), Box<dyn std::error::Error>> {

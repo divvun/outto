@@ -71,13 +71,13 @@ pub fn resolve_log_path(value: Option<&str>, kind: &str) -> PathBuf {
     }
 }
 
-/// Start logging to `path`, truncating it, or appending when `append` — an
-/// elevated child continuing the log its parent started. Only the first call
-/// in a process takes effect.
+/// Start logging to `path`, truncating it, or appending when `append` — a
+/// child continuing the log its parent started. Only the first call in a
+/// process takes effect.
 pub fn init(path: &Path, append: bool) -> io::Result<()> {
     // Absolute, so that what is passed on in /LOG still names it after a
     // change of directory, and in a child running elsewhere.
-    let path = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    let path = absolute(path);
     if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
         std::fs::create_dir_all(parent)?;
     }
@@ -91,13 +91,31 @@ pub fn init(path: &Path, append: bool) -> io::Result<()> {
     Ok(())
 }
 
+/// Append to the log at `path` that the user `owner`, whom this process is
+/// elevated for, started ([`crate::handed_over`]).
+fn continue_log(path: &Path, owner: u32) -> io::Result<()> {
+    let path = absolute(path);
+    let file = crate::handed_over::open(&path, owner)?;
+    let _ = LOG.set((path, Mutex::new(file)));
+    Ok(())
+}
+
+fn absolute(path: &Path) -> PathBuf {
+    std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
 /// Start the log a front-end was asked for with `/LOG` (`value` is the parsed
 /// switch value, `kind` is `"Setup"` or `"Uninstall"`), saying on stderr and
 /// in the log where it goes. A log that can't be opened is a warning, not a
-/// reason to abort the install.
-pub fn start(value: Option<&str>, kind: &str, append: bool) {
+/// reason to abort the install. An elevated child gives the user it was
+/// `started_by`, whose log it appends to.
+pub fn start(value: Option<&str>, kind: &str, append: bool, started_by: Option<u32>) {
     let path = resolve_log_path(value, kind);
-    match init(&path, append) {
+    let result = match started_by {
+        Some(owner) => continue_log(&path, owner),
+        None => init(&path, append),
+    };
+    match result {
         Ok(()) => {
             let path = self::path().unwrap_or(&path);
             eprintln!("Logging to {}", path.display());

@@ -96,9 +96,18 @@ Added by `outto_macos::paths::with_macos_env()`:
 | `#{tmp}` | `$TMPDIR` |
 | `#{package.name}`, `#{package.version}` | shared |
 
+### What an elevated process may trust
+
+Any program of the user's can change what the user can: the installer in Downloads, `$TMPDIR` or `%TEMP%`, `$HOME`, the environment. An elevated process must not run, copy, or write through anything there.
+
+- **macOS** (`outto_macos::trust`): the installer notes the SHA-256 of its program and payload as it starts. The root job is `/bin/sh` with a fixed script, which copies both into a new root-only folder, checks them there and runs that copy, which unpacks its own payload. Only the choices made in the window are passed on, as arguments. The uninstaller runs from where it is, once `only_root_can_change` holds for it. Root reads receipts only in `/Library`, and writes to the progress file and the log only if they are files of the user who started it (`outto_core::handed_over`, `--started-by`).
+- **Windows**: every binary asks for elevation as it starts, so it is all one process; it unpacks into `outto_windows::private_dir`, which only Administrators can write to, and starts Windows' own programs by their full path (`outto_core::system_program`).
+
+`cargo +nightly run -p outto-macos --example elevate` tries the macOS half for real, password and all.
+
 ### macOS elevation
 
-For actions that touch `/Library`, `/usr/local`, `/Library/LaunchDaemons`, etc. (when `[privileges] required = "admin"` or `"auto"` with an install path under one of those roots), the work runs as a one-shot root launchd job (Sparkle 2's approach): `AuthorizationCopyRights` on a per-package custom right (`no.divvun.outto.<pkg-id>.<install|uninstall>.v1`, rule `authenticate-admin`, registered on first use) with `ExtendRights | InteractionAllowed`, then `SMJobSubmit` to the system domain with the same `AuthorizationRef` (`RunAtLoad` + `LaunchOnlyOnce`, label `no.divvun.outto.elevated`). Unlike `osascript ... with administrator privileges` (`system.privilege.admin`), authd allows Touch ID for this right. The job streams JSON progress to a file the unprivileged GUI tails (`run_elevated_with_progress`); headless runs use `elevate_self`, which forwards that stream to the caller's callbacks. authd caches the prompt wording per right name — bump `RIGHT_VERSION` in `elevation.rs` when changing it.
+For actions that touch `/Library`, `/usr/local`, `/Library/LaunchDaemons`, etc. (when `[privileges] required = "admin"` or `"auto"` with an install path under one of those roots), the work runs as a one-shot root launchd job (Sparkle 2's approach): `AuthorizationCopyRights` on a per-package custom right (`no.divvun.outto.<pkg-id>.<install|uninstall>.v1`, rule `authenticate-admin`, registered on first use) with `ExtendRights | InteractionAllowed`, then `SMJobSubmit` to the system domain with the same `AuthorizationRef` (`RunAtLoad` + `LaunchOnlyOnce`, label `no.divvun.outto.elevated`). Unlike `osascript ... with administrator privileges` (`system.privilege.admin`), authd allows Touch ID for this right. The job streams JSON progress to a file the unprivileged GUI tails (`run_elevated`); headless runs use `elevate_self`, which forwards that stream to the caller's callbacks. authd caches the prompt wording per right name — bump `RIGHT_VERSION` in `elevation.rs` when changing it.
 
 ## Conventions / gotchas
 

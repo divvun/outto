@@ -9,6 +9,7 @@ description = "Minimal self-extracting stub for compressed outto installers"
 zstd.workspace = true
 
 [target.'cfg(windows)'.dependencies]
+outto-windows.workspace = true
 windows-sys = { workspace = true, features = [
     "Win32_Foundation",
     "Win32_Storage_FileSystem",

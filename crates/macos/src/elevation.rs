@@ -6,11 +6,14 @@
 //! installs; unlike `osascript ... with administrator privileges` (which asks
 //! for `system.privilege.admin`), authd allows Touch ID for it.
 //!
+//! What the job runs is up to [`crate::trust`], so that no other program of
+//! the user's can put something else in its place.
+//!
 //! The job isn't our child, so it can't inherit pipes: it streams progress by
 //! appending JSON lines to a file the unprivileged process tails, and its exit
 //! is observed through launchd's job dictionary.
 
-use std::ffi::{CStr, CString, OsString};
+use std::ffi::{CStr, CString};
 use std::path::Path;
 use std::ptr;
 use std::time::{Duration, Instant};
@@ -191,6 +194,8 @@ mod ffi {
     #[link(name = "ServiceManagement", kind = "framework")]
     unsafe extern "C" {
         pub static kSMDomainSystemLaunchd: CFStringRef;
+        #[cfg(test)]
+        pub static kSMDomainUserLaunchd: CFStringRef;
         pub fn SMJobSubmit(
             domain: CFStringRef,
             job: CFDictionaryRef,
@@ -329,24 +334,36 @@ const JOB_LABEL: &str = "no.divvun.outto.elevated";
 const LAUNCH_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Environment the root job inherits from the user session. launchd jobs start
-/// with an empty environment; path variables such as `#{home}` and the
-/// user-scope receipt base are resolved from these.
-const PASSTHROUGH_ENV: &[&str] = &["HOME", "USER", "LOGNAME", "TMPDIR", "LANG"];
+/// with an empty environment, and `#{home}` is resolved from this. Not
+/// `TMPDIR`: that is a folder of the user's.
+const PASSTHROUGH_ENV: &[&str] = &["HOME", "USER", "LOGNAME", "LANG"];
+
+/// The launchd domain to run a job in, with the authorization to do so.
+#[derive(Clone, Copy)]
+struct Domain {
+    name: CFStringRef,
+    auth: ffi::AuthorizationRef,
+}
+
+impl Domain {
+    fn system(auth: &Authorization) -> Self {
+        Self {
+            // SAFETY: an immutable framework constant.
+            name: unsafe { ffi::kSMDomainSystemLaunchd },
+            auth: auth.0,
+        }
+    }
+}
 
 struct JobState {
     pid: Option<i64>,
     last_exit_status: Option<i64>,
 }
 
-fn system_domain() -> CFStringRef {
-    // SAFETY: an immutable framework constant.
-    unsafe { ffi::kSMDomainSystemLaunchd }
-}
-
 /// Snapshot the job from launchd; `None` if it isn't loaded.
-fn copy_job_state(label: &CFString) -> Option<JobState> {
+fn copy_job_state(domain: Domain, label: &CFString) -> Option<JobState> {
     // SAFETY: both arguments are valid CFStrings.
-    let dict = unsafe { ffi::SMJobCopyDictionary(system_domain(), label.as_concrete_TypeRef()) };
+    let dict = unsafe { ffi::SMJobCopyDictionary(domain.name, label.as_concrete_TypeRef()) };
     if dict.is_null() {
         return None;
     }
@@ -369,14 +386,14 @@ fn take_cf_error(err: CFErrorRef) -> Option<CFError> {
     (!err.is_null()).then(|| unsafe { CFError::wrap_under_create_rule(err) })
 }
 
-fn remove_job(auth: &Authorization, label: &CFString, wait: bool) -> Result<(), CFError> {
+fn remove_job(domain: Domain, label: &CFString, wait: bool) -> Result<(), CFError> {
     let mut err: CFErrorRef = ptr::null_mut();
     // SAFETY: all pointers are valid; `err` is a valid out-pointer.
     let ok = unsafe {
         ffi::SMJobRemove(
-            system_domain(),
+            domain.name,
             label.as_concrete_TypeRef(),
-            auth.0,
+            domain.auth,
             wait as u8,
             &mut err,
         )
@@ -387,14 +404,11 @@ fn remove_job(auth: &Authorization, label: &CFString, wait: bool) -> Result<(), 
     }
 }
 
-/// Submit `program_args` as a one-shot root job in the system launchd domain.
-fn submit_job(
-    auth: &Authorization,
-    label: &CFString,
-    program_args: &[String],
-    stderr_path: &Path,
-) -> InstallerResult<()> {
-    if let Err(e) = remove_job(auth, label, true) {
+/// Submit `program_args` as a one-shot job in `domain`. Its stderr goes
+/// nowhere: launchd would open a file for it as root, by a path that the user
+/// could have made lead anywhere.
+fn submit_job(domain: Domain, label: &CFString, program_args: &[String]) -> InstallerResult<()> {
+    if let Err(e) = remove_job(domain, label, true) {
         if e.code() != ffi::kSMErrorJobNotFound {
             return Err(InstallerError::Other(format!(
                 "can't remove stale elevated job: {}",
@@ -411,10 +425,6 @@ fn submit_job(
             Some((CFString::from_static_string(k), CFString::new(&v)))
         })
         .collect();
-    let stderr_path = stderr_path.to_str().ok_or_else(|| {
-        InstallerError::Other(format!("non-UTF-8 path: {}", stderr_path.display()))
-    })?;
-
     let key = CFString::from_static_string;
     let job = CFDictionary::from_CFType_pairs(&[
         (key("Label"), label.as_CFType()),
@@ -425,10 +435,6 @@ fn submit_job(
         (
             key("EnvironmentVariables"),
             CFDictionary::from_CFType_pairs(&env).as_CFType(),
-        ),
-        (
-            key("StandardErrorPath"),
-            CFString::new(stderr_path).as_CFType(),
         ),
         (key("RunAtLoad"), CFBoolean::true_value().as_CFType()),
         (key("LaunchOnlyOnce"), CFBoolean::true_value().as_CFType()),
@@ -444,8 +450,14 @@ fn submit_job(
     // SMJobSubmit is deprecated, but it is the only public API that runs a
     // non-permanent root helper with a caller-supplied AuthorizationRef.
     // SAFETY: all pointers are valid; `err` is a valid out-pointer.
-    let ok =
-        unsafe { ffi::SMJobSubmit(system_domain(), job.as_concrete_TypeRef(), auth.0, &mut err) };
+    let ok = unsafe {
+        ffi::SMJobSubmit(
+            domain.name,
+            job.as_concrete_TypeRef(),
+            domain.auth,
+            &mut err,
+        )
+    };
     if ok == 0 {
         let reason = take_cf_error(err)
             .map(|e| e.description().to_string())
@@ -457,31 +469,14 @@ fn submit_job(
     Ok(())
 }
 
-fn utf8(s: &std::ffi::OsStr) -> InstallerResult<String> {
-    s.to_str()
-        .map(str::to_owned)
-        .ok_or_else(|| InstallerError::Other(format!("non-UTF-8 argument: {}", s.display())))
-}
-
 /// Re-run the current command line as root, forwarding the elevated run's
 /// progress and log events to `callbacks`. Returns the elevated run's result.
 pub fn elevate_self(
     prompt: &AuthPrompt,
     callbacks: &dyn InstallerCallbacks,
 ) -> InstallerResult<()> {
-    let exe = std::env::current_exe()
-        .map_err(|e| InstallerError::Other(format!("can't locate current exe: {e}")))?;
-    let tmp = tempfile::Builder::new()
-        .prefix("outto-elevated")
-        .tempdir()
-        .map_err(|e| InstallerError::Other(format!("can't create temp dir: {e}")))?;
-    let progress_path = tmp.path().join("progress.jsonl");
-
-    let mut argv: Vec<OsString> = std::env::args_os().skip(1).collect();
-    argv.push("--progress-file".into());
-    argv.push(progress_path.clone().into());
-
-    let outcome = run_elevated_with_progress(&exe, &argv, &progress_path, prompt, |ev| match ev {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let outcome = run_elevated(args, prompt, |ev| match ev {
         StreamEvent::Progress {
             phase,
             current,
@@ -514,86 +509,33 @@ pub enum ElevatedOutcome {
     AuthCancelled,
 }
 
-/// Run `exe argv...` as root, tailing `progress_path` and forwarding each
-/// streamed event to `on_event` until the job exits. Blocks; call from a
-/// worker thread.
-///
-/// The job is a launchd job rather than our child, so its end is observed
-/// through launchd (`PID` disappearing from the job dictionary). Result
-/// reconciliation: a `finished` event from the job wins; else a zero
-/// `LastExitStatus` means success; anything else is a failure, reported with
-/// the job's stderr.
-pub fn run_elevated_with_progress(
-    exe: &Path,
-    argv: &[OsString],
-    progress_path: &Path,
+/// Run this installer or uninstaller as root with `args`, as
+/// [`crate::trust`] says, forwarding each event it streams to `on_event`
+/// until it exits. Blocks; call from a worker thread.
+pub fn run_elevated(
+    args: Vec<String>,
     prompt: &AuthPrompt,
-    mut on_event: impl FnMut(StreamEvent),
+    on_event: impl FnMut(StreamEvent),
 ) -> InstallerResult<ElevatedOutcome> {
-    std::fs::write(progress_path, b"").map_err(|e| {
-        InstallerError::Other(format!(
-            "can't create progress file {}: {e}",
-            progress_path.display()
-        ))
-    })?;
-
-    let mut program_args = vec![utf8(exe.as_os_str())?];
-    for a in argv {
-        program_args.push(utf8(a)?);
-    }
+    // Before the password, which nothing could be done with after an error.
+    let tmp = tempfile::Builder::new()
+        .prefix("outto-elevated")
+        .tempdir()
+        .map_err(|e| InstallerError::Other(format!("can't create temp dir: {e}")))?;
+    let progress_path = tmp.path().join("progress.jsonl");
+    let program_args = crate::trust::root_command(&with_progress(args, &progress_path)?)?;
 
     let Some(auth) = authorize(prompt)? else {
         return Ok(ElevatedOutcome::AuthCancelled);
     };
-
     let label = CFString::from_static_string(JOB_LABEL);
-    if let Some(JobState { pid: Some(pid), .. }) = copy_job_state(&label) {
-        return Err(InstallerError::Other(format!(
-            "another elevated installer operation is already running (pid {pid})"
-        )));
-    }
-
-    let stderr_path = progress_path.with_extension("stderr");
-    let _ = std::fs::remove_file(&stderr_path);
-    submit_job(&auth, &label, &program_args, &stderr_path)?;
-
-    let mut tail = Tail::new();
-    let mut finished: Option<Result<(), Failure>> = None;
-
-    let pump = |tail: &mut Tail,
-                finished: &mut Option<Result<(), Failure>>,
-                on_event: &mut dyn FnMut(StreamEvent)| {
-        tail.drain(progress_path, |line| match line {
-            StreamLine::Event(ev) => on_event(ev),
-            StreamLine::Finished(result) => *finished = Some(result),
-        });
-    };
-
-    let submitted_at = Instant::now();
-    let mut next_poll = submitted_at;
-    let mut seen_running = false;
-    let mut last_exit_status = None;
-    loop {
-        pump(&mut tail, &mut finished, &mut on_event);
-        if Instant::now() >= next_poll {
-            next_poll = Instant::now() + Duration::from_millis(250);
-            let Some(state) = copy_job_state(&label) else {
-                // Removed out from under us; nothing more will happen.
-                break;
-            };
-            if state.pid.is_some() {
-                seen_running = true;
-            } else {
-                last_exit_status = state.last_exit_status;
-                if seen_running || finished.is_some() || submitted_at.elapsed() > LAUNCH_TIMEOUT {
-                    break;
-                }
-            }
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    // Catch anything written between the last poll and exit.
-    pump(&mut tail, &mut finished, &mut on_event);
+    let result = run_job(
+        Domain::system(&auth),
+        &label,
+        &program_args,
+        &progress_path,
+        on_event,
+    )?;
 
     // launchd keeps a LaunchOnlyOnce job loaded after it exits. Unload it now
     // if the credential is still live without showing UI; otherwise the next
@@ -603,32 +545,196 @@ pub fn run_elevated_with_progress(
         ffi::kAuthorizationFlagExtendRights,
     ) == ffi::errAuthorizationSuccess
     {
-        let _ = remove_job(&auth, &label, false);
+        let _ = remove_job(Domain::system(&auth), &label, false);
     }
+    Ok(ElevatedOutcome::Completed(result))
+}
 
-    let stderr_text = std::fs::read_to_string(&stderr_path).unwrap_or_default();
-    let _ = std::fs::remove_file(&stderr_path);
+/// Create the file at `progress_path` for the job to append to, and add to
+/// `args` where it is and whose it is ([`outto_core::handed_over`]).
+fn with_progress(mut args: Vec<String>, progress_path: &Path) -> InstallerResult<Vec<String>> {
+    std::fs::write(progress_path, b"").map_err(|e| {
+        InstallerError::Other(format!(
+            "can't create progress file {}: {e}",
+            progress_path.display()
+        ))
+    })?;
+    args.push("--progress-file".into());
+    args.push(crate::trust::utf8(progress_path)?);
+    args.push("--started-by".into());
+    // SAFETY: `getuid` has no preconditions.
+    args.push(unsafe { libc::getuid() }.to_string());
+    Ok(args)
+}
 
-    if let Some(result) = finished {
-        return Ok(ElevatedOutcome::Completed(result));
+/// Run `program_args` as a job, tailing `progress_path` until it exits.
+///
+/// The job is launchd's rather than our child, so its end is observed through
+/// launchd (`PID`, or the whole job, disappearing). A `finished` event from
+/// the job is its result; without one it failed.
+fn run_job(
+    domain: Domain,
+    label: &CFString,
+    program_args: &[String],
+    progress_path: &Path,
+    mut on_event: impl FnMut(StreamEvent),
+) -> InstallerResult<Result<(), Failure>> {
+    if let Some(JobState { pid: Some(pid), .. }) = copy_job_state(domain, label) {
+        return Err(InstallerError::Other(format!(
+            "another elevated installer operation is already running (pid {pid})"
+        )));
     }
-    if seen_running && last_exit_status == Some(0) {
-        return Ok(ElevatedOutcome::Completed(Ok(())));
-    }
-    let how = match (seen_running, last_exit_status) {
-        (false, _) => "elevated process never started".to_string(),
-        (true, Some(status)) => format!("elevated process exited with status {status}"),
-        (true, None) => "elevated process exited".to_string(),
+    submit_job(domain, label, program_args)?;
+
+    let mut tail = Tail::new();
+    let mut finished: Option<Result<(), Failure>> = None;
+    let mut heard = false;
+
+    let mut pump = |finished: &mut Option<Result<(), Failure>>| {
+        tail.drain(progress_path, |line| {
+            heard = true;
+            match line {
+                StreamLine::Event(ev) => on_event(ev),
+                StreamLine::Finished(result) => *finished = Some(result),
+            }
+        });
     };
-    Ok(ElevatedOutcome::Completed(Err(Failure::failed(format!(
-        "{how}: {}",
-        stderr_text.trim()
-    )))))
+
+    let submitted_at = Instant::now();
+    let mut next_poll = submitted_at;
+    let mut seen_running = false;
+    let mut last_exit_status = None;
+    loop {
+        pump(&mut finished);
+        if Instant::now() >= next_poll {
+            next_poll = Instant::now() + Duration::from_millis(250);
+            let Some(state) = copy_job_state(domain, label) else {
+                // Removed out from under us; nothing more will happen.
+                break;
+            };
+            if state.pid.is_some() {
+                seen_running = true;
+            } else {
+                last_exit_status = state.last_exit_status;
+                // 0 is also what a job has that has not started yet.
+                let failed = last_exit_status.is_some_and(|status| status != 0);
+                if seen_running
+                    || finished.is_some()
+                    || failed
+                    || submitted_at.elapsed() > LAUNCH_TIMEOUT
+                {
+                    break;
+                }
+            }
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    // Catch anything written between the last poll and exit.
+    pump(&mut finished);
+
+    Ok(finished.unwrap_or_else(|| Err(Failure::failed(no_result(heard, last_exit_status)))))
+}
+
+/// Why a job may have ended without a result. It writes a line as soon as it
+/// starts, so if none was `heard`, it was not what the user started that ran,
+/// or nothing was. `status`, if launchd still has it, is what `wait` gives.
+fn no_result(heard: bool, status: Option<i64>) -> String {
+    use std::os::unix::process::ExitStatusExt;
+
+    let status = status.map(|status| std::process::ExitStatus::from_raw(status as i32));
+    let code = status.and_then(|status| status.code());
+    let changed = "it was changed after it was opened. Download it again and start over";
+    let not_copied = "it could not be copied to a folder of the administrator's. Is the disk full?";
+    match (heard, code) {
+        (false, Some(crate::trust::CHANGED)) => {
+            format!("The installer was not run as administrator: {changed}")
+        }
+        (false, Some(crate::trust::NOT_COPIED)) => {
+            format!("The installer was not run as administrator: {not_copied}")
+        }
+        (false, _) => format!(
+            "The installer was not run as administrator, and changed nothing. Either {changed}; \
+             or {not_copied}"
+        ),
+        (true, _) => match status {
+            Some(status) => format!("The elevated process ended before it was done: {status}"),
+            None => "The elevated process ended before it was done".to_string(),
+        },
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The whole way of an elevated run but the password and root: the same
+    /// job, in the user's own launchd domain, which asks for neither. Needs a
+    /// login session and returns early without one.
+    #[test]
+    fn a_job_runs_the_pinned_installer_and_streams_its_result() {
+        use crate::trust::tests::Installer;
+        let domain = Domain {
+            // SAFETY: an immutable framework constant.
+            name: unsafe { ffi::kSMDomainUserLaunchd },
+            auth: ptr::null_mut(),
+        };
+        let run = |installer: &Installer, name: &str| {
+            let label = CFString::new(&format!(
+                "no.divvun.outto-test.{name}-{}",
+                std::process::id()
+            ));
+            let progress = installer.at("progress.jsonl");
+            let args = vec!["0".to_string()];
+            let args = with_progress(args, &progress).unwrap();
+            let tmp = installer.at("tmp");
+            let command = installer
+                .pinned
+                .command(tmp.to_str().unwrap(), &args)
+                .unwrap();
+            let mut events = Vec::new();
+            let result = run_job(domain, &label, &command, &progress, |e| events.push(e));
+            let _ = remove_job(domain, &label, true);
+            let trace = std::fs::read_to_string(installer.at("trace")).unwrap_or_default();
+            (result, events, trace)
+        };
+
+        let installer = Installer::new();
+        std::fs::write(installer.at("go"), "").unwrap();
+        let (result, events, trace) = run(&installer, "plain");
+        let result = match result {
+            Ok(result) => result,
+            Err(e) => {
+                eprintln!("no job in the user's launchd domain: {e}; skipping");
+                return;
+            }
+        };
+        assert!(trace.starts_with("args: 0 --progress-file "), "{trace}");
+        assert!(trace.ends_with("own TMPDIR\nthe payload\n"), "{trace}");
+        assert_eq!(result, Ok(()));
+        let hello = StreamEvent::Log {
+            level: outto_core::LogLevel::Info,
+            message: "hello".into(),
+        };
+        assert_eq!(events, [hello]);
+
+        let installer = Installer::new();
+        std::fs::write(installer.at("go"), "").unwrap();
+        std::fs::write(installer.at("staged/payload.box"), "changed").unwrap();
+        let (result, _, trace) = run(&installer, "changed");
+        assert_eq!(trace, "");
+        let error = result.unwrap().unwrap_err().message;
+        assert!(error.contains("changed after it was opened"), "{error}");
+    }
+
+    #[test]
+    fn an_installer_without_a_result_says_why() {
+        let changed = no_result(false, Some(i64::from(crate::trust::CHANGED) << 8));
+        assert!(changed.contains("changed after") && !changed.contains("disk"));
+        let full = no_result(false, Some(i64::from(crate::trust::NOT_COPIED) << 8));
+        assert!(!full.contains("changed after") && full.contains("disk"));
+        let killed = no_result(true, Some(9));
+        assert!(killed.contains("signal: 9"), "{killed}");
+    }
 
     #[test]
     fn test_is_root_returns_bool() {

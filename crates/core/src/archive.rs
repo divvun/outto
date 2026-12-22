@@ -115,15 +115,7 @@ pub fn pack_payload(
         packer.file(uninstall_path, name)?;
     }
 
-    // `./My.app/` and `My.app` are the same one.
-    let bundles: Vec<PathBuf> = bundles
-        .iter()
-        .map(|b| {
-            b.components()
-                .filter(|c| *c != Component::CurDir)
-                .collect::<PathBuf>()
-        })
-        .collect();
+    let bundles: Vec<PathBuf> = bundles.iter().map(|b| plain(b)).collect();
     packer.tree(source_dir, "source", &bundles)?;
 
     packer.writer.finish()?;
@@ -263,6 +255,23 @@ fn check_link(link: &Path, target: &Path) -> Result<(), &'static str> {
 /// [`check_link`] refuses fails the extraction, as does a file that is not
 /// what was packed.
 pub fn extract_payload(box_path: &Path, dest: &Path) -> io::Result<()> {
+    extract(box_path, dest, |_| true)
+}
+
+/// Extract only `files`, paths in the archive, those of them it has.
+pub fn extract_files(box_path: &Path, dest: &Path, files: &[&Path]) -> io::Result<()> {
+    let files: Vec<PathBuf> = files.iter().map(|f| plain(f)).collect();
+    extract(box_path, dest, |path| files.iter().any(|f| f == path))
+}
+
+/// `path` without `.` components, which archive paths don't have.
+fn plain(path: &Path) -> PathBuf {
+    path.components()
+        .filter(|c| *c != Component::CurDir)
+        .collect()
+}
+
+fn extract(box_path: &Path, dest: &Path, wanted: impl Fn(&Path) -> bool) -> io::Result<()> {
     let reader = BoxReader::open(box_path).map_err(io::Error::other)?;
     let options = ExtractOptions {
         allow_external_symlinks: cfg!(unix),
@@ -274,6 +283,9 @@ pub fn extract_payload(box_path: &Path, dest: &Path) -> io::Result<()> {
         let path = item.path.to_path_buf();
         if !path.components().all(|c| matches!(c, Component::Normal(_))) {
             return Err(refused(&path, "", "is not a path in the payload"));
+        }
+        if !wanted(&path) {
+            continue;
         }
         match item.record {
             Record::Directory(_) => {
@@ -414,6 +426,25 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::NotFound);
+    }
+
+    #[test]
+    fn some_files_can_be_extracted_alone() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (config, source) = stage(tmp.path());
+        fs::write(source.join("b.txt"), "b").unwrap();
+        let uninstaller = tmp.path().join("outto-uninstall.exe");
+        fs::write(&uninstaller, "MZ").unwrap();
+        let archive = tmp.path().join("payload.box");
+        pack_payload(&config, &source, &archive, &uninstaller, &[]).unwrap();
+        let dest = tmp.path().join("extract");
+        fs::create_dir(&dest).unwrap();
+        let files = ["outto.toml", "source/./a.txt", "source/missing"].map(Path::new);
+        extract_files(&archive, &dest, &files).unwrap();
+        assert_eq!(fs::read(dest.join("source/a.txt")).unwrap(), b"a");
+        assert!(dest.join("outto.toml").exists());
+        assert!(!dest.join("source/b.txt").exists());
+        assert!(!dest.join(UNINSTALL_EXE).exists());
     }
 
     #[test]

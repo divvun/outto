@@ -41,6 +41,38 @@ pub fn find_section(exe_path: &Path, section_name: &str) -> io::Result<Option<(u
     Ok(None)
 }
 
+/// A named section of the program this process runs, as Windows loaded it.
+///
+/// Not read from the file at its path: a running program can't be written to,
+/// but it can be renamed and another put in its place, so by the time an
+/// elevated installer looks there, it may not be itself it finds.
+pub fn own_section(section_name: &str) -> Option<&'static [u8]> {
+    use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+
+    // SAFETY: the module is this program, loaded for as long as the process
+    // runs. Windows has checked its headers, which are mapped at its start,
+    // and has mapped each section, read-only or not, at its address.
+    unsafe {
+        let base = GetModuleHandleW(std::ptr::null()) as *const u8;
+        if base.is_null() {
+            return None;
+        }
+        let read_u16 = |at: usize| base.add(at).cast::<u16>().read_unaligned() as usize;
+        let read_u32 = |at: usize| base.add(at).cast::<u32>().read_unaligned() as usize;
+        let coff_header = read_u32(0x3C) + 4;
+        let sections = read_u16(coff_header + 2);
+        let section_table = coff_header + 20 + read_u16(coff_header + 16);
+        let name = pad_section_name(section_name);
+        (0..sections)
+            .map(|i| section_table + i * 40)
+            .find(|header| base.add(*header).cast::<[u8; 8]>().read_unaligned() == name)
+            .map(|header| {
+                let (size, address) = (read_u32(header + 8), read_u32(header + 12));
+                std::slice::from_raw_parts(base.add(address), size)
+            })
+    }
+}
+
 /// Embed data as a new named PE section. The file is modified in-place.
 pub fn embed_section(exe_path: &Path, section_name: &str, data: &[u8]) -> io::Result<()> {
     let mut f = std::fs::OpenOptions::new()
@@ -229,4 +261,24 @@ fn write_u16(f: &mut File, v: u16) -> io::Result<()> {
 
 fn write_u32(f: &mut File, v: u32) -> io::Result<()> {
     f.write_all(&v.to_le_bytes())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `.text` is loaded as it is in the file.
+    #[test]
+    fn a_loaded_section_is_the_files() {
+        let exe = std::env::current_exe().unwrap();
+        let (offset, size) = find_section(&exe, ".text").unwrap().unwrap();
+        let loaded = own_section(".text").unwrap();
+        assert_eq!(loaded.len() as u64, size);
+        let mut file = File::open(&exe).unwrap();
+        file.seek(SeekFrom::Start(offset)).unwrap();
+        let mut in_file = vec![0; loaded.len()];
+        file.read_exact(&mut in_file).unwrap();
+        assert!(loaded == in_file, "they differ");
+        assert!(own_section(".outto").is_none());
+    }
 }

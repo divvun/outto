@@ -261,52 +261,32 @@ pub fn uninstall_needs_elevation(_package_id: &str) -> bool {
 /// Run the install in an elevated headless child (`/VERYSILENT` + a progress
 /// file the child streams JSON events into), keeping this unprivileged
 /// process alive as the UI. Events land in `queue` just like the in-process
-/// path.
+/// path. The child unpacks the payload itself: root takes nothing this
+/// process did, only the choices made in it.
 #[cfg(target_os = "macos")]
 pub fn spawn_elevated_install(
-    config_path: PathBuf,
-    source_dir: PathBuf,
     install_dir: Option<PathBuf>,
     selected_components: Option<std::collections::HashSet<String>>,
-    uninstall_exe: Option<PathBuf>,
     flags: crate::cli::CliFlags,
     prompt: platform::elevation::AuthPrompt,
     queue: BridgeQueue,
 ) {
-    use std::ffi::OsString;
-
-    let mut argv: Vec<OsString> = vec![
-        "install".into(),
-        "--config".into(),
-        config_path.into(),
-        "--source".into(),
-        source_dir.into(),
-        "/VERYSILENT".into(),
-        "/SUPPRESSMSGBOXES".into(),
-    ];
+    let mut args: Vec<String> = vec!["/VERYSILENT".into(), "/SUPPRESSMSGBOXES".into()];
     if let Some(dir) = install_dir {
-        argv.push(format!("/DIR={}", dir.display()).into());
+        args.push(format!("/DIR={}", dir.display()));
     }
     if let Some(comps) = selected_components {
         let mut list: Vec<String> = comps.into_iter().collect();
         list.sort();
-        argv.push(format!("/COMPONENTS={}", list.join(",")).into());
-    }
-    if let Some(ua) = uninstall_exe {
-        argv.push("--uninstall-app".into());
-        argv.push(ua.into());
+        args.push(format!("/COMPONENTS={}", list.join(",")));
     }
     if flags.no_restart {
-        argv.push("/NORESTART".into());
+        args.push("/NORESTART".into());
     }
     if flags.no_close_apps {
-        argv.push("--no-close-apps".into());
+        args.push("--no-close-apps".into());
     }
-    if let Some(log) = outto_core::logfile::path() {
-        argv.push(format!("/LOG={}", log.display()).into());
-    }
-
-    spawn_elevated_with_args(argv, prompt, queue);
+    spawn_elevated_with_args(args, prompt, queue);
 }
 
 /// Run the uninstall in an elevated headless child, same mechanism as
@@ -317,42 +297,31 @@ pub fn spawn_elevated_uninstall(
     prompt: platform::elevation::AuthPrompt,
     queue: BridgeQueue,
 ) {
-    use std::ffi::OsString;
-
-    let mut argv: Vec<OsString> = vec![
+    let args = vec![
         "uninstall".into(),
         "--dir".into(),
-        install_dir.into(),
+        install_dir.display().to_string(),
         "/VERYSILENT".into(),
         "/SUPPRESSMSGBOXES".into(),
     ];
-    if let Some(log) = outto_core::logfile::path() {
-        argv.push(format!("/LOG={}", log.display()).into());
-    }
-    spawn_elevated_with_args(argv, prompt, queue);
+    spawn_elevated_with_args(args, prompt, queue);
 }
 
 #[cfg(target_os = "macos")]
 fn spawn_elevated_with_args(
-    mut argv: Vec<std::ffi::OsString>,
+    mut args: Vec<String>,
     prompt: platform::elevation::AuthPrompt,
     queue: BridgeQueue,
 ) {
     use outto_core::progress::StreamEvent;
-    use platform::elevation::{ElevatedOutcome, run_elevated_with_progress};
+    use platform::elevation::{ElevatedOutcome, run_elevated};
 
+    if let Some(log) = outto_core::logfile::path() {
+        args.push(format!("/LOG={}", log.display()));
+    }
     std::thread::spawn(move || {
-        let mut run = || -> Result<ElevatedOutcome, String> {
-            let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-            let tmp = tempfile::Builder::new()
-                .prefix("outto-elevated")
-                .tempdir()
-                .map_err(|e| e.to_string())?;
-            let progress_path = tmp.path().join("progress.jsonl");
-            argv.push("--progress-file".into());
-            argv.push(progress_path.clone().into());
-
-            run_elevated_with_progress(&exe, &argv, &progress_path, &prompt, |ev| {
+        let run = || -> Result<ElevatedOutcome, String> {
+            run_elevated(args, &prompt, |ev| {
                 let mut q = queue.lock().unwrap();
                 q.push_back(match ev {
                     StreamEvent::Progress {

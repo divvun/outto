@@ -111,11 +111,16 @@ pub struct FileProgressCallbacks {
 }
 
 impl FileProgressCallbacks {
-    pub fn create(path: &Path) -> std::io::Result<Self> {
-        let file = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(path)?;
+    /// Append to `path`, creating it, unless `started_by` made it, a user
+    /// this process is elevated for ([`crate::handed_over`]).
+    pub fn create(path: &Path, started_by: Option<u32>) -> std::io::Result<Self> {
+        let file = match started_by {
+            Some(owner) => crate::handed_over::open(path, owner)?,
+            None => std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(path)?,
+        };
         Ok(Self {
             file: Mutex::new(file),
             reboot_required: AtomicBool::new(false),
@@ -226,7 +231,7 @@ mod tests {
     fn test_stream_event_round_trip() {
         let path = std::env::temp_dir().join(format!("outto-stream-test-{}", std::process::id()));
         let _ = std::fs::remove_file(&path);
-        let cb = FileProgressCallbacks::create(&path).unwrap();
+        let cb = FileProgressCallbacks::create(&path, None).unwrap();
         cb.on_progress("copy files", 3, 10);
         cb.on_log(LogLevel::Warn, "skipped \"weird\" påth\nwith newline");
         cb.on_error(&InstallerError::Other("boom".into()));

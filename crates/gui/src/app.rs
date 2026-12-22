@@ -209,7 +209,6 @@ pub struct AppState {
     pub mode: AppMode,
     pub step: WizardStep,
     pub config: Config,
-    pub config_path: PathBuf,
     pub flags: CliFlags,
 
     // User choices
@@ -256,7 +255,6 @@ impl AppState {
     pub fn new(
         mode: AppMode,
         config: Config,
-        config_path: PathBuf,
         flags: CliFlags,
         license_text: Option<String>,
         source_dir: PathBuf,
@@ -327,7 +325,6 @@ impl AppState {
             mode,
             step: start_step,
             config,
-            config_path,
             flags,
             license_text,
             license_accepted: false,
@@ -398,11 +395,8 @@ impl AppState {
         if bridge::install_needs_elevation(&self.config, &install_dir) {
             self.cancel_locked = true;
             bridge::spawn_elevated_install(
-                self.config_path.clone(),
-                self.source_dir.clone(),
                 install_dir,
                 Some(selected),
-                self.uninstall_exe.clone(),
                 self.flags.clone(),
                 outto_macos::elevation::AuthPrompt::install(
                     &self.config.package.id,
@@ -1374,7 +1368,6 @@ mod tests {
         AppState::new(
             AppMode::Install,
             config,
-            PathBuf::new(),
             CliFlags::default(),
             license.then(|| "license".to_string()),
             PathBuf::new(),
