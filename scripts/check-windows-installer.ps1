@@ -277,6 +277,7 @@ $dlls = Join-Path $work 'DLLs'
 $stage = Join-Path $work 'stage'
 $app = Join-Path $env:ProgramFiles 'Outto Check'
 $data = Join-Path $env:ProgramData 'Outto Check'
+$shared = Join-Path $data 'shared'
 $private = Join-Path $env:ProgramData 'outto'
 $entry = "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\$id"
 $registry = 'HKLM:\SOFTWARE\Outto Check'
@@ -446,9 +447,9 @@ function Install([string]$version, [string]$program = "$downloads\$version.exe",
     Remove-Item "$work\*.json" -ErrorAction SilentlyContinue
     RunBadly $program "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /LOG=`"$work\$version.log`" $more" (Split-Path $program) $replacement
 }
-function Uninstall {
+function Uninstall([string]$package = $id, [string]$from = $app) {
     Remove-Item "$work\before-uninstall.txt" -ErrorAction SilentlyContinue
-    RunBadly "$app\.outto\$id\uninstall.exe" "--dir `"$app`" /VERYSILENT /SUPPRESSMSGBOXES" $env:TEMP
+    RunBadly "$from\.outto\$package\uninstall.exe" "--dir `"$from`" /VERYSILENT /SUPPRESSMSGBOXES" $env:TEMP
 }
 function ExpectInstalled([string]$version) {
     Expect "version.txt says $version" ((ReadText "$app\version.txt") -eq $version) (ReadText "$app\version.txt")
@@ -662,7 +663,38 @@ try {
     }
 
     Attempt {
-        Step '13. Nothing planted ran'
+        Step '13. Two packages in one folder, as the proofing packages are'
+        foreach ($one in 'a', 'b') {
+            Set-Content -LiteralPath "$stage\$one.txt" -Value $one -Encoding ASCII
+            [IO.File]::WriteAllText("$work\shared-$one.toml", @"
+[package]
+id = "$id.$one"
+name = "Outto Check $one"
+version = "1.0.0"
+publisher = "Divvun"
+privileges = "admin"
+architecture = "any"
+default_dir = "#{commonappdata}/Outto Check/shared"
+
+[[files]]
+source = "$one.txt"
+dest = "#{app}"
+overwrite = "always"
+"@)
+            & $outto build --config "$work\shared-$one.toml" --source $stage --output "$downloads\shared-$one.exe" | Out-Null
+            $code = Install "shared-$one"
+            Expect "$one installs" ($code -eq 0 -and (Test-Path "$shared\$one.txt")) (Code $code)
+        }
+        $code = Uninstall "$id.a" $shared
+        Expect 'a uninstalls' ($code -eq 0 -and -not (Test-Path "$shared\a.txt") -and -not (Test-Path "$entry.a")) (Code $code)
+        Expect "nothing of a's is left" (-not (Test-Path "$shared\.outto\$id.a"))
+        Expect 'b is still there, with its uninstaller' ((Test-Path "$shared\b.txt") -and (Test-Path "$shared\.outto\$id.b\uninstall.exe"))
+        $code = Uninstall "$id.b" $shared
+        Expect 'b uninstalls, and the folder goes' ($code -eq 0 -and -not (Test-Path $shared) -and -not (Test-Path "$entry.b")) (Code $code)
+    }
+
+    Attempt {
+        Step '14. Nothing planted ran'
         Expect 'no planted program' (-not (Test-Path $evilLog)) (ReadText $evilLog)
         $code = RunBadly "$downloads\cmd.exe" '' $downloads
         Expect 'though one does when it is asked to' (Test-Path $evilLog) (Code $code)
@@ -677,6 +709,9 @@ finally {
         Write-Host '  still installed: uninstalling it'
         try { Start-Process $uninstaller "--dir `"$app`" /VERYSILENT /SUPPRESSMSGBOXES" -WorkingDirectory $system -Wait } catch { Write-Host "  $_" }
     }
+    foreach ($one in 'a', 'b') {
+        if (Test-Path "$shared\.outto\$id.$one\uninstall.exe") { Uninstall "$id.$one" $shared | Out-Null }
+    }
     if ($script:failed -gt 0) {
         Get-ChildItem -LiteralPath $work -Filter '*.log' -ErrorAction SilentlyContinue | ForEach-Object {
             Write-Host "  $($_.Name), its warnings, errors and last lines:"
@@ -688,7 +723,7 @@ finally {
     $left = @($app, $data, $registry)
     if ($KeepFiles) { Write-Host "  kept: $work" } else { $left += $work }
     Remove-Item -LiteralPath $left -Recurse -Force -ErrorAction SilentlyContinue
-    $left = @($left + $entry | Where-Object { Test-Path -LiteralPath $_ })
+    $left = @($left + $entry, "$entry.a", "$entry.b" | Where-Object { Test-Path -LiteralPath $_ })
     Expect 'nothing is left' ($left.Count -eq 0) ($left -join ', ')
 }
 

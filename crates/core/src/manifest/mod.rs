@@ -275,6 +275,35 @@ impl<A: DeserializeOwned> InstallManifest<A> {
     }
 }
 
+/// Delete what `package_id` keeps in `<install_dir>/.outto/`, its receipt and
+/// its uninstaller, and then `.outto` itself if nothing is left in it. Several
+/// packages can be installed into one directory, and each has its own there.
+pub fn remove_package_dir(install_dir: &Path, package_id: &str) -> std::io::Result<()> {
+    let mut parts = Path::new(package_id).components();
+    let (Some(std::path::Component::Normal(_)), None) = (parts.next(), parts.next()) else {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("{package_id:?} is no package id"),
+        ));
+    };
+    let outto_dir = install_dir.join(".outto");
+    match fs::remove_dir_all(outto_dir.join(package_id)) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+        _ => {}
+    }
+    match fs::remove_dir(&outto_dir) {
+        Err(e)
+            if !matches!(
+                e.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::DirectoryNotEmpty
+            ) =>
+        {
+            Err(e)
+        }
+        _ => Ok(()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -351,5 +380,32 @@ mod tests {
         assert_eq!(loaded.actions.len(), 2);
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn removing_a_package_leaves_the_others_in_its_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = dir.path();
+        for id in ["com.test.a", "com.test.b"] {
+            InstallManifest::<CoreAction>::new(id, "Test", "1.0.0", app, vec![])
+                .save()
+                .unwrap();
+            fs::write(app.join(".outto").join(id).join("uninstall.exe"), "x").unwrap();
+        }
+        let uninstaller = |id: &str| app.join(".outto").join(id).join("uninstall.exe").exists();
+
+        for no_id in ["", ".", "..", "com.test.a/..", "/"] {
+            assert!(remove_package_dir(app, no_id).is_err(), "{no_id:?}");
+        }
+        assert!(uninstaller("com.test.a") && uninstaller("com.test.b"));
+
+        remove_package_dir(app, "com.test.a").unwrap();
+        assert!(!app.join(".outto/com.test.a").exists());
+        assert!(uninstaller("com.test.b"));
+        InstallManifest::<CoreAction>::load(app, "com.test.b").unwrap();
+
+        remove_package_dir(app, "com.test.b").unwrap();
+        assert!(!app.join(".outto").exists());
+        remove_package_dir(app, "com.test.b").unwrap();
     }
 }

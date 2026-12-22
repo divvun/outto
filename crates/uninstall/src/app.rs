@@ -265,7 +265,7 @@ fn update(state: &mut AppState, message: Message) -> Task<Message> {
         }
         Message::Finish => match &state.result {
             Some(Ok(())) => {
-                crate::cleanup_after_uninstall(&state.install_dir);
+                crate::cleanup_after_uninstall(&state.install_dir, &state.package_id);
                 std::process::exit(outto_core::ExitCode::Success.code());
             }
             result => {

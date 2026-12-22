@@ -121,7 +121,7 @@ fn main() {
         outto_core::logfile::write_result("Uninstallation", &result);
         match result {
             Ok(()) => {
-                cleanup_after_uninstall(&install_dir);
+                cleanup_after_uninstall(&install_dir, &package_id);
                 println!("Uninstall complete.");
                 std::process::exit(0);
             }
@@ -441,27 +441,29 @@ pub fn relocate_self() {
 #[cfg(not(windows))]
 pub fn restore_self() {}
 
-/// Clean up after uninstall finishes: on Windows, the `.outto` dir under the
-/// install directory; on macOS, the receipt dir at
+/// Clean up after uninstall finishes: on Windows, the package's directory in
+/// `.outto` under the install directory, and then each of those two that has
+/// nothing left in it; on macOS, the receipt dir at
 /// `~/Library/no.divvun.install/packages/<pkg-id>/`.
 #[cfg(windows)]
-pub fn cleanup_after_uninstall(install_dir: &std::path::Path) {
+pub fn cleanup_after_uninstall(install_dir: &std::path::Path, package_id: &str) {
     let _ = std::env::set_current_dir(std::env::temp_dir());
 
     use outto_core::LogLevel;
     use outto_core::logfile::write as log;
 
-    let outto_dir = install_dir.join(".outto");
-    if outto_dir.exists() {
-        match std::fs::remove_dir_all(&outto_dir) {
-            Ok(()) => log(LogLevel::Info, &format!("Removed {}", outto_dir.display())),
-            Err(e) => {
-                eprintln!("Warning: could not remove {}: {e}", outto_dir.display());
-                log(
-                    LogLevel::Warn,
-                    &format!("Could not remove {}: {e}", outto_dir.display()),
-                );
-            }
+    let package_dir = install_dir.join(".outto").join(package_id);
+    match outto_core::manifest::remove_package_dir(install_dir, package_id) {
+        Ok(()) => log(
+            LogLevel::Info,
+            &format!("Removed {}", package_dir.display()),
+        ),
+        Err(e) => {
+            eprintln!("Warning: could not remove {}: {e}", package_dir.display());
+            log(
+                LogLevel::Warn,
+                &format!("Could not remove {}: {e}", package_dir.display()),
+            );
         }
     }
     if install_dir.exists() {
@@ -531,7 +533,7 @@ fn delete_after_exit(temp: &std::path::Path) {
 }
 
 #[cfg(target_os = "macos")]
-pub fn cleanup_after_uninstall(_install_dir: &std::path::Path) {
+pub fn cleanup_after_uninstall(_install_dir: &std::path::Path, _package_id: &str) {
     // The macOS uninstall path already deletes the receipt dir in
     // `outto_macos::uninstall::uninstall` via `detect::remove_receipt`.
     // If we're running from inside that dir, cd out so our own parent can go.
@@ -539,7 +541,7 @@ pub fn cleanup_after_uninstall(_install_dir: &std::path::Path) {
 }
 
 #[cfg(not(any(windows, target_os = "macos")))]
-pub fn cleanup_after_uninstall(_install_dir: &std::path::Path) {}
+pub fn cleanup_after_uninstall(_install_dir: &std::path::Path, _package_id: &str) {}
 
 #[cfg(windows)]
 fn schedule_delete_on_reboot(path: &std::path::Path) -> std::io::Result<()> {

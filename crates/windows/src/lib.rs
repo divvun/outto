@@ -1302,8 +1302,8 @@ values = [{{ name = "Version", type = "string", data = "#{{package.version}}" }}
         );
 
         uninstall_package(&install_dir, "com.test.leftovers", &callbacks).unwrap();
-        // The uninstaller binary removes .outto itself; emulate that.
-        let _ = fs::remove_dir_all(install_dir.join(".outto"));
+        // The uninstaller binary does this once it is done.
+        outto_core::manifest::remove_package_dir(&install_dir, "com.test.leftovers").unwrap();
         let _ = fs::remove_dir(&install_dir);
 
         assert!(!install_dir.exists(), "{:?}", walk(&install_dir));
