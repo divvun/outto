@@ -11,6 +11,9 @@ Windows 11. Each step says what it checks and prints "ok" or "FAILED" for each
 expectation; the exit code is the number that failed. The steps that need
 somebody at the screen are listed at the end, and with -ManualSteps alone.
 
+Everything it made is removed afterwards, whatever happened, but for what
+-KeepFiles keeps.
+
 .PARAMETER Toolkit
 The folder with bin\outto.exe and libexec\outto-{gui,uninstall,sfx}.exe, as
 CI's outto_x86-64-pc-windows-msvc_<version>.zip holds them, or
@@ -19,6 +22,10 @@ target\installer-stage after scripts\build-release.ps1.
 .PARAMETER OldToolkit
 The same of an older outto, such as build 35, the release of 24 October 2026:
 an installer made with it is installed first and then updated.
+
+.PARAMETER KeepFiles
+Leave C:\Users\Public\outto check: the installers, the logs, and the folder of
+planted DLLs that step 3 of the list by hand uses.
 
 .PARAMETER Rust
 Run outto's own tests first, the ones that need an administrator included. Needs
@@ -30,6 +37,7 @@ powershell -ExecutionPolicy Bypass -File scripts\check-windows-installer.ps1 -To
 param(
     [string]$Toolkit,
     [string]$OldToolkit,
+    [switch]$KeepFiles,
     [switch]$Rust,
     [switch]$ManualSteps
 )
@@ -47,34 +55,38 @@ By hand, in this order. Use installers CI has signed, copied to Downloads.
 2. A compressed installer the same way.
    Expect: the same, and while it is open an sfx-* folder as well. Neither
    folder is left once the window is closed.
-3. The folder page. Double-click an installer without a default_dir and choose
+3. The window beside planted DLLs. Run this script with -KeepFiles, then
+   double-click 1.0.0.exe and 2.0.0.exe in C:\Users\Public\outto check\DLLs.
+   Expect: the same windows. What Windows loads by name for a window, no list
+   made from files can say. Remove the folder afterwards.
+4. The folder page. Double-click an installer without a default_dir and choose
    Browse.
    Expect: the folder dialog opens and works. It loads the shell's extensions,
    OneDrive's for one, now that DLLs come from System32 only.
-4. Uninstall from Settings > Apps > Installed apps.
+5. Uninstall from Settings > Apps > Installed apps.
    Expect: one UAC prompt, the uninstaller's window, and then nothing left of
    the package: no entry, no folder in Program Files, no Start Menu shortcut,
    and within a minute no %TEMP%\outto-uninstall-*.exe.
-5. The user's environment. In an ORDINARY command prompt:
+6. The user's environment. In an ORDINARY command prompt:
        setx ProgramData C:\Users\Public\evil
        setx COR_ENABLE_PROFILING 1
        setx COR_PROFILER {11111111-1111-1111-1111-111111111111}
        setx COR_PROFILER_PATH C:\Users\Public\evil.dll
-   Install and uninstall something as in 1 and 4, with a shortcut in it.
+   Install and uninstall something as in 1 and 5, with a shortcut in it.
    Expect: no C:\Users\Public\evil, the shortcut is there, and no new event
    1022 (a profiler that could not be loaded) from .NET Runtime in the
    Application log.
    Undo: remove the four from HKCU\Environment with regedit.
-6. Files in use. Start a program an installed package has, then run a newer
+7. Files in use. Start a program an installed package has, then run a newer
    installer of it.
    Expect: it offers to close the program, does, and starts it again if it
    registered for that. With /VERYSILENT --no-close-apps it exits with 1, the
    program goes on and the old version is still there.
-7. Killed halfway. End an installer in Task Manager while it installs, then
+8. Killed halfway. End an installer in Task Manager while it installs, then
    run it again.
    Expect: it installs, and the first one's setup-* folder is gone.
-8. Our own packages, each installed, installed again over itself, and
-   uninstalled. Expect, besides what 1 and 4 say:
+9. Our own packages, each installed, installed again over itself, and
+   uninstalled. Expect, besides what 1 and 5 say:
    - A proofing installer: %ProgramData%\Divvun\Proofing\<tag>.drb comes and
      goes; another language's stays.
    - WinDivvun: Notepad or Edge underlines errors in a language with a proofing
@@ -113,6 +125,18 @@ function Expect([string]$what, [bool]$ok, $detail = '') {
         Write-Host "  FAILED  $what  $detail" -ForegroundColor Red
     }
 }
+# The rest goes on when a step breaks off.
+function Attempt([scriptblock]$step) {
+    try { & $step } catch { Expect 'the step got to its end' $false "$_ (line $($_.InvocationInfo.ScriptLineNumber))" }
+}
+function Code($code) {
+    if ($code -isnot [int]) { return $code }
+    # A program Windows ends has an NTSTATUS for a code.
+    if ($code -lt 0) { 'it ended with 0x{0:X8}' -f $code } else { "it exited with $code" }
+}
+function Sddl([string]$path) {
+    if (Test-Path -LiteralPath $path) { (Get-Acl -LiteralPath $path).Sddl } else { '(missing)' }
+}
 function ReadText([string]$path) {
     if (Test-Path -LiteralPath $path) { ([IO.File]::ReadAllText($path)).Trim() } else { '(missing)' }
 }
@@ -149,27 +173,98 @@ if ($Rust) {
 }
 
 Step '3. The programs look for their DLLs in System32 only'
-# DependentLoadFlags in the load configuration of a 64-bit PE file.
-function DependentLoadFlags([string]$path) {
-    $b = [IO.File]::ReadAllBytes($path)
-    $pe = [BitConverter]::ToInt32($b, 0x3C)
-    $optional = $pe + 24
-    $sections = $optional + [BitConverter]::ToUInt16($b, $pe + 20)
-    $rva = [BitConverter]::ToUInt32($b, $optional + 112 + 80)
-    for ($i = 0; $i -lt [BitConverter]::ToUInt16($b, $pe + 6); $i++) {
-        $s = $sections + 40 * $i
-        $size = [BitConverter]::ToUInt32($b, $s + 16)
-        $va = [BitConverter]::ToUInt32($b, $s + 12)
-        if ($rva -ge $va -and $rva -lt $va + $size) {
-            return [BitConverter]::ToUInt16($b, $rva - $va + [BitConverter]::ToUInt32($b, $s + 20) + 0x4E)
+Add-Type -TypeDefinition @'
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Text;
+
+/// What a program or DLL on disk says it loads.
+public static class Pe {
+    static int Offset(byte[] b, uint rva) {
+        int pe = BitConverter.ToInt32(b, 0x3C);
+        int table = pe + 24 + BitConverter.ToUInt16(b, pe + 20);
+        for (int i = 0; i < BitConverter.ToUInt16(b, pe + 6); i++) {
+            int section = table + 40 * i;
+            uint size = BitConverter.ToUInt32(b, section + 16), address = BitConverter.ToUInt32(b, section + 12);
+            if (rva >= address && rva < address + size)
+                return (int)(rva - address + BitConverter.ToUInt32(b, section + 20));
         }
+        return -1;
     }
-    return 0
+
+    static int Directory(byte[] b, int index) {
+        int optional = BitConverter.ToInt32(b, 0x3C) + 24;
+        int directories = optional + (BitConverter.ToUInt16(b, optional) == 0x20B ? 112 : 96);
+        if (index >= BitConverter.ToUInt32(b, directories - 4)) return -1;
+        uint rva = BitConverter.ToUInt32(b, directories + 8 * index);
+        return rva == 0 ? -1 : Offset(b, rva);
+    }
+
+    public static int DependentLoadFlags(string path) {
+        byte[] b = File.ReadAllBytes(path);
+        int at = Directory(b, 10);
+        return at < 0 ? 0 : BitConverter.ToUInt16(b, at + 0x4E);
+    }
+
+    /// The DLLs it is loaded with, or those it loads once it calls them.
+    public static string[] Imports(string path, bool delayed) {
+        byte[] b = File.ReadAllBytes(path);
+        List<string> names = new List<string>();
+        int size = delayed ? 32 : 20, name = delayed ? 4 : 12;
+        for (int at = Directory(b, delayed ? 13 : 1); at >= 0; at += size) {
+            uint rva = BitConverter.ToUInt32(b, at + name);
+            if (rva == 0) break;
+            int start = Offset(b, rva), end = start;
+            if (start < 0) break;
+            while (b[end] != 0) end++;
+            names.Add(Encoding.ASCII.GetString(b, start, end - start).ToLowerInvariant());
+        }
+        return names.ToArray();
+    }
+
+    /// Those, and what they load in turn from `folder`. A name that is not
+    /// there is one too: it would be looked for next to the program as well.
+    /// What a file loads that cannot be read is left out.
+    public static string[] Closure(string folder, string[] names, bool delayed) {
+        SortedDictionary<string, bool> found = new SortedDictionary<string, bool>();
+        Queue<string> left = new Queue<string>(names);
+        while (left.Count > 0) {
+            string name = left.Dequeue().ToLowerInvariant();
+            // Names of sets of functions, not of files.
+            if (found.ContainsKey(name) || name.StartsWith("api-ms-") || name.StartsWith("ext-ms-")) continue;
+            found[name] = true;
+            string path = Path.Combine(folder, name);
+            if (!File.Exists(path)) continue;
+            try {
+                foreach (string next in Imports(path, false)) left.Enqueue(next);
+                if (delayed) foreach (string next in Imports(path, true)) left.Enqueue(next);
+            } catch (Exception) { }
+        }
+        return new List<string>(found.Keys).ToArray();
+    }
 }
-foreach ($name in 'outto-gui', 'outto-uninstall', 'outto-sfx') {
-    $exe = Join-Path $Toolkit "libexec\$name.exe"
-    $flags = DependentLoadFlags $exe
+'@
+$system = Join-Path $env:SystemRoot 'System32'
+# Windows has these loaded already, with all they need, and looks for no other.
+$knownKey = Get-Item 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\KnownDLLs'
+$known = [Pe]::Closure($system, [string[]]@($knownKey.GetValueNames() | Where-Object { $_ -notlike 'DllDirectory*' } |
+            ForEach-Object { $knownKey.GetValue($_) }), $false)
+$programs = 'outto-gui', 'outto-uninstall', 'outto-sfx' | ForEach-Object { Join-Path $Toolkit "libexec\$_.exe" }
+$imports = @()
+foreach ($exe in $programs) {
+    $name = [IO.Path]::GetFileNameWithoutExtension($exe)
+    $flags = [Pe]::DependentLoadFlags($exe)
     Expect "$name says 0x800, System32" ($flags -eq 0x800) ('it says 0x{0:X}' -f $flags)
+    # The flag is for its own imports alone, not for what those load in turn,
+    # which has to be loaded already.
+    $before = [Pe]::Imports($exe, $false)
+    $others = foreach ($dll in $before | Where-Object { Test-Path -LiteralPath "$system\$_" }) {
+        [Pe]::Closure($system, [Pe]::Imports("$system\$dll", $false), $false) |
+            Where-Object { $known -notcontains $_ } | ForEach-Object { "$_ for $dll" }
+    }
+    Expect 'and what it is loaded with needs only what Windows keeps loaded' (-not $others) ($others -join ', ')
+    $imports += $before + [Pe]::Imports($exe, $true)
     Write-Host "          signature: $((Get-AuthenticodeSignature $exe).Status)"
 }
 
@@ -178,6 +273,7 @@ foreach ($name in 'outto-gui', 'outto-uninstall', 'outto-sfx') {
 $id = 'no.divvun.outto.check'
 $work = Join-Path $env:PUBLIC 'outto check'
 $downloads = Join-Path $work 'Downloads'
+$dlls = Join-Path $work 'DLLs'
 $stage = Join-Path $work 'stage'
 $app = Join-Path $env:ProgramFiles 'Outto Check'
 $data = Join-Path $env:ProgramData 'Outto Check'
@@ -188,8 +284,6 @@ $evilLog = Join-Path $work 'evil.log'
 $planted = @()
 
 if (Test-Path $entry) { throw "$id is installed already; uninstall it first." }
-if (Test-Path $work) { Remove-Item -LiteralPath $work -Recurse -Force }
-New-Item -ItemType Directory -Path $downloads, "$stage\scripts" | Out-Null
 
 function Manifest([string]$version, [string]$more = '') {
     $w = $work.Replace('\', '/')
@@ -279,7 +373,7 @@ $more
 }
 
 # What a [[run]] command is given.
-@'
+$report = @'
 param([string]$to)
 $private = Join-Path $env:ProgramData 'outto'
 $variables = @{}
@@ -293,13 +387,14 @@ Get-ChildItem Env: | ForEach-Object { $variables[$_.Name] = $_.Value }
             @{ name = $_.Name; acl = (Get-Acl -LiteralPath $_.FullName).Sddl }
         })
 } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $to -Encoding UTF8
-'@ | Set-Content -LiteralPath "$stage\scripts\report.ps1" -Encoding ASCII
+'@
 
-# 64 MB that do not compress, for a payload Windows has to load with the program.
-$bytes = New-Object byte[] (64MB)
-(New-Object Random 1).NextBytes($bytes)
-[IO.File]::WriteAllBytes("$stage\big.bin", $bytes)
-$bigHash = (Get-FileHash "$stage\big.bin").Hash
+# What a planted program is.
+$source = @"
+using System; using System.IO; using System.Reflection;
+class Evil { static int Main() {
+    File.AppendAllText(@"$evilLog", Assembly.GetExecutingAssembly().Location + Environment.NewLine); return 0; } }
+"@
 
 function Build([string]$version, [string]$more, [string[]]$options, [string]$with = $outto) {
     Set-Content -LiteralPath "$stage\version.txt" -Value $version -Encoding ASCII
@@ -309,44 +404,6 @@ function Build([string]$version, [string]$more, [string[]]$options, [string]$wit
     $said = & $with build --config $config --source $stage --output "$downloads\$version.exe" @options 2>&1 | Out-String
     @{ code = $LASTEXITCODE; said = $said }
 }
-
-Step '4. Making installers'
-$fail = "[[run]]`nphase = `"after_install`"`ncommand = `"cmd`"`narguments = `"/d /c exit 7`"`nwait = true`nrequired = true`n"
-Expect 'one that unpacks nothing first' ((Build '1.0.0' '' @()).code -eq 0)
-Expect 'a compressed one' ((Build '2.0.0' '' @('--compress')).code -eq 0)
-Expect 'one that fails at the end' ((Build '3.0.0' $fail @()).code -eq 0)
-Expect 'two to put in the place of others' ((Build '5.0.0' '' @()).code -eq 0 -and (Build '6.0.0' '' @('--compress')).code -eq 0)
-if ($OldToolkit) {
-    $old = Join-Path (Resolve-Path -LiteralPath $OldToolkit).Path 'bin\outto.exe'
-    Write-Host "  $(& $old --version)"
-    Expect 'one with the older outto' ((Build '0.9.0' '' @() $old).code -eq 0)
-}
-$unknown = Build '4.0.0' "[[retired]]`nname = `"x`"`n" @()
-Expect 'none from a manifest with a section outto does not know' ($unknown.code -ne 0 -and $unknown.said -match 'unknown field .retired.') $unknown.said
-
-# ---------------------------------------------------------------------------
-
-Step '5. Planting programs, DLLs and an environment'
-$source = @"
-using System; using System.IO; using System.Reflection;
-class Evil { static int Main() {
-    File.AppendAllText(@"$evilLog", Assembly.GetExecutingAssembly().Location + Environment.NewLine); return 0; } }
-"@
-Add-Type -TypeDefinition $source -OutputAssembly "$work\evil.exe" -OutputType ConsoleApplication
-foreach ($name in 'powershell', 'icacls', 'cmd', 'ping', 'regsvr32') {
-    Copy-Item "$work\evil.exe" "$downloads\$name.exe"
-}
-foreach ($name in 'ping', 'cmd') {
-    $at = Join-Path $env:TEMP "$name.exe"
-    if (-not (Test-Path $at)) { Copy-Item "$work\evil.exe" $at; $planted += $at }
-}
-# Not DLLs at all: a program that takes one of these does not even start.
-foreach ($name in 'version', 'uxtheme', 'dwmapi', 'rstrtmgr', 'combase', 'cryptbase', 'cryptsp', 'bcrypt',
-    'bcryptprimitives', 'profapi', 'propsys', 'userenv', 'wtsapi32', 'windowscodecs', 'textinputframework',
-    'textshaping', 'coremessaging', 'netapi32', 'winmm', 'dbghelp', 'edputil', 'msimg32') {
-    Set-Content -LiteralPath "$downloads\$name.dll" -Value 'not a DLL' -Encoding ASCII
-}
-Write-Host "  in $downloads and $env:TEMP"
 
 $evil = Join-Path $work 'evil'
 $bad = @{
@@ -367,20 +424,24 @@ function RunBadly([string]$program, [string]$arguments, [string]$from, [string]$
     $info.UseShellExecute = $false
     $info.WorkingDirectory = $from
     foreach ($name in $bad.Keys) { $info.EnvironmentVariables[$name] = $bad[$name] }
-    $process = [Diagnostics.Process]::Start($info)
+    try { $process = [Diagnostics.Process]::Start($info) }
+    catch { return "it did not start: $($_.Exception.InnerException.Message)" }
     if ($replacement) {
         # A running program can't be written to, but it can be renamed.
         Move-Item -LiteralPath $program "$program.moved"
         Copy-Item -LiteralPath $replacement $program
     }
-    if (-not $process.WaitForExit(300000)) { $process.Kill(); return 'still running after 5 minutes' }
+    if (-not $process.WaitForExit(300000)) { $process.Kill(); return 'it was still running after 5 minutes' }
     $process.ExitCode
 }
-function Install([string]$version, [string]$program = "$downloads\$version.exe", [string]$replacement) {
+function Install([string]$version, [string]$program = "$downloads\$version.exe", [string]$replacement = '', [string]$more = '') {
     Remove-Item "$work\*.json" -ErrorAction SilentlyContinue
-    RunBadly $program "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /LOG=`"$work\$version.log`"" $downloads $replacement
+    RunBadly $program "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /LOG=`"$work\$version.log`" $more" (Split-Path $program) $replacement
 }
-function Uninstall { RunBadly "$app\.outto\$id\uninstall.exe" "--dir `"$app`" /VERYSILENT /SUPPRESSMSGBOXES" $env:TEMP }
+function Uninstall {
+    Remove-Item "$work\before-uninstall.txt" -ErrorAction SilentlyContinue
+    RunBadly "$app\.outto\$id\uninstall.exe" "--dir `"$app`" /VERYSILENT /SUPPRESSMSGBOXES" $env:TEMP
+}
 function ExpectInstalled([string]$version) {
     Expect "version.txt says $version" ((ReadText "$app\version.txt") -eq $version) (ReadText "$app\version.txt")
     Expect 'the 64 MB file is whole' ((Test-Path "$app\big.bin") -and (Get-FileHash "$app\big.bin").Hash -eq $bigHash)
@@ -391,11 +452,11 @@ function ExpectInstalled([string]$version) {
     Expect "the $(if ($arm) { 'arm64' } else { 'x64' }) file, and not the other" `
         ((Test-Path "$app\arm64.txt") -eq $arm -and (Test-Path "$app\x64.txt") -ne $arm)
     Expect 'Users may change ProgramData\Outto Check\gone, which icacls sets' `
-        ((Get-Acl -LiteralPath "$data\gone").Sddl -match 'A;OICI;0x1301bf;;;BU')
+        ((Sddl "$data\gone") -match 'A;OICI;0x1301bf;;;BU')
     Expect 'nothing went to the planted folders' (-not (Test-Path $evil))
     $left = @(Get-ChildItem -LiteralPath $private -Directory -ErrorAction SilentlyContinue | Where-Object Name -Match '^(setup|sfx)-')
     Expect 'no unpacked files are left' ($left.Count -eq 0) ($left.Name -join ', ')
-    Expect 'no backups are left' (@(Get-ChildItem -LiteralPath $app -Recurse -Filter '*.bak').Count -eq 0)
+    Expect 'no backups are left' (@(Get-ChildItem -LiteralPath $app -Recurse -Filter '*.bak' -ErrorAction SilentlyContinue).Count -eq 0)
 }
 function ExpectReport([string[]]$folders) {
     $path = "$work\elevated.json"
@@ -432,70 +493,185 @@ function ExpectReport([string[]]$folders) {
     Expect 'the command for the signed-in user is not elevated' ($null -ne $user -and -not $user.elevated)
 }
 
-try {
-    if ($OldToolkit) {
-        Step '5b. Installing 0.9.0, made with the older outto, for step 6 to update'
-        # With nothing planted near it: it would run that.
-        Copy-Item "$downloads\0.9.0.exe" "$work\0.9.0.exe"
-        $process = Start-Process "$work\0.9.0.exe" '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -WorkingDirectory "$env:SystemRoot\System32" -Wait -PassThru
-        Expect 'it exits with 0' ($process.ExitCode -eq 0) "it exited with $($process.ExitCode)"
-        Expect 'version.txt says 0.9.0' ((ReadText "$app\version.txt") -eq '0.9.0') (ReadText "$app\version.txt")
+# Which of the planted DLLs keep `program` from starting, one at a time.
+function Culprits([string]$program) {
+    $alone = Join-Path $work 'alone'
+    New-Item -ItemType Directory -Path $alone -Force | Out-Null
+    $copy = Join-Path $alone (Split-Path $program -Leaf)
+    Copy-Item -LiteralPath $program $copy
+    foreach ($name in $names) {
+        Copy-Item -LiteralPath "$dlls\$name" $alone
+        if ((RunBadly $copy '--version' $alone) -ne 0) { $name }
+        Remove-Item -LiteralPath "$alone\$name"
     }
-
-    Step '6. Installing 1.0.0 from the planted folder'
-    $code = Install '1.0.0'
-    Expect 'it exits with 0' ($code -eq 0) "it exited with $code; see $work\1.0.0.log"
-    ExpectInstalled '1.0.0'
-    ExpectReport @('setup')
-
-    Step '7. Updating to 2.0.0, compressed'
-    $code = Install '2.0.0'
-    Expect 'it exits with 0' ($code -eq 0) "it exited with $code; see $work\2.0.0.log"
-    ExpectInstalled '2.0.0'
-    ExpectReport @('setup', 'sfx')
-
-    Step '8. An update to 3.0.0 that fails'
-    $code = Install '3.0.0'
-    Expect 'it exits with 1: failed, and everything as it was' ($code -eq 1) "it exited with $code; see $work\3.0.0.log"
-    ExpectInstalled '2.0.0'
-
-    Step '9. Uninstalling, from %TEMP%'
-    $code = Uninstall
-    Expect 'it exits with 0' ($code -eq 0) "it exited with $code"
-    Expect 'its command before uninstalling ran' (Test-Path "$work\before-uninstall.txt")
-    Expect 'Program Files\Outto Check is gone' (-not (Test-Path $app))
-    Expect 'ProgramData\Outto Check\gone is gone' (-not (Test-Path "$data\gone"))
-    Expect 'ProgramData\Outto Check\kept stays, empty as it is' (Test-Path "$data\kept")
-    Expect 'the shortcut and its folder are gone' (-not (Test-Path (Split-Path $shortcut)))
-    Expect 'it is not in Installed apps' (-not (Test-Path $entry))
-    for ($i = 0; $i -lt 75 -and (Test-Path "$env:TEMP\outto-uninstall-*.exe"); $i++) { Start-Sleep 1 }
-    Expect 'its copy in %TEMP% is gone' (-not (Test-Path "$env:TEMP\outto-uninstall-*.exe"))
-
-    Step '10. Another installer in the place of one that has just started'
-    foreach ($pair in @('1.0.0', '5.0.0'), @('2.0.0', '6.0.0')) {
-        $program = "$downloads\swapped-$($pair[0]).exe"
-        Copy-Item "$downloads\$($pair[0]).exe" $program
-        $code = Install $pair[0] $program "$downloads\$($pair[1]).exe"
-        Expect "it installs $($pair[0]), what was started" ($code -eq 0 -and (ReadText "$app\version.txt") -eq $pair[0]) `
-            "it exited with $code and installed $(ReadText "$app\version.txt")"
-        $code = Uninstall
-        Expect 'and uninstalls' ($code -eq 0 -and -not (Test-Path $app)) "it exited with $code"
-    }
-
-    Step '11. Nothing planted ran'
-    Expect 'no planted program' (-not (Test-Path $evilLog)) (ReadText $evilLog)
+    Remove-Item -LiteralPath $alone -Recurse -Force
 }
+
+# ---------------------------------------------------------------------------
+
+try {
+    if (Test-Path $work) { Remove-Item -LiteralPath $work -Recurse -Force }
+    New-Item -ItemType Directory -Path $downloads, $dlls, "$stage\scripts" | Out-Null
+    Set-Content -LiteralPath "$stage\scripts\report.ps1" -Value $report -Encoding ASCII
+    # 64 MB that do not compress, for a payload Windows has to load with the program.
+    $bytes = New-Object byte[] (64MB)
+    (New-Object Random 1).NextBytes($bytes)
+    [IO.File]::WriteAllBytes("$stage\big.bin", $bytes)
+    $bigHash = (Get-FileHash "$stage\big.bin").Hash
+
+    Step '4. Making installers'
+    $fail = "[[run]]`nphase = `"after_install`"`ncommand = `"cmd`"`narguments = `"/d /c exit 7`"`nwait = true`nrequired = true`n"
+    Expect 'one that unpacks nothing first' ((Build '1.0.0' '' @()).code -eq 0)
+    Expect 'a compressed one' ((Build '2.0.0' '' @('--compress')).code -eq 0)
+    Expect 'one that fails at the end' ((Build '3.0.0' $fail @()).code -eq 0)
+    Expect 'two to put in the place of others' ((Build '5.0.0' '' @()).code -eq 0 -and (Build '6.0.0' '' @('--compress')).code -eq 0)
+    if ($OldToolkit) {
+        $old = Join-Path (Resolve-Path -LiteralPath $OldToolkit).Path 'bin\outto.exe'
+        Write-Host "  $(& $old --version)"
+        Expect 'one with the older outto' ((Build '0.9.0' '' @() $old).code -eq 0)
+    }
+    $unknown = Build '4.0.0' "[[retired]]`nname = `"x`"`n" @()
+    Expect 'none from a manifest with a section outto does not know' ($unknown.code -ne 0 -and $unknown.said -match 'unknown field .retired.') $unknown.said
+
+    Step '5. Planting programs, DLLs and an environment'
+    Add-Type -TypeDefinition $source -OutputAssembly "$work\evil.exe" -OutputType ConsoleApplication
+    foreach ($name in 'powershell', 'icacls', 'cmd', 'ping', 'regsvr32') {
+        Copy-Item "$work\evil.exe" "$downloads\$name.exe"
+    }
+    foreach ($name in 'ping', 'cmd') {
+        $at = Join-Path $env:TEMP "$name.exe"
+        if (-not (Test-Path $at)) { Copy-Item "$work\evil.exe" $at; $planted += $at }
+    }
+    Write-Host "  programs in $downloads and $env:TEMP"
+    # In a folder of their own, since the planted programs would not start beside
+    # them. They are not DLLs at all: a program that takes one ends, with 0xC000012F.
+    # All that the three load, and all that loads in turn, as far as files say; and
+    # what Windows is known to load by name.
+    $names = [Pe]::Closure($system, [string[]]$imports, $true) + @('bcrypt', 'bcryptprimitives', 'combase',
+        'coremessaging', 'coreuicomponents', 'cryptbase', 'cryptsp', 'dbghelp', 'dwmapi', 'edputil', 'iertutil',
+        'msimg32', 'netapi32', 'netutils', 'ntmarta', 'profapi', 'propsys', 'rstrtmgr', 'samcli', 'srvcli', 'sspicli',
+        'textinputframework', 'textshaping', 'urlmon', 'userenv', 'uxtheme', 'version', 'windowscodecs', 'winmm',
+        'wintypes', 'wkscli', 'wldp', 'wtsapi32' | ForEach-Object { "$_.dll" }) | Sort-Object -Unique
+    foreach ($name in $names) { [IO.File]::WriteAllText("$dlls\$name", 'not a DLL') }
+    Write-Host "  $($names.Count) DLLs in $dlls"
+
+    Attempt {
+        Step '6. Beside the planted DLLs'
+        Copy-Item "$downloads\1.0.0.exe", "$downloads\2.0.0.exe", "$downloads\5.0.0.exe", $programs[1] $dlls
+        foreach ($name in '1.0.0.exe', '2.0.0.exe', 'outto-uninstall.exe') {
+            $code = RunBadly "$dlls\$name" '--version' $dlls
+            Expect "$name starts" ($code -eq 0) (Code $code)
+            if ($code -ne 0) { Write-Host "          because of: $((Culprits "$dlls\$name") -join ', ')" }
+        }
+        foreach ($version in '1.0.0', '2.0.0') {
+            $code = Install $version "$dlls\$version.exe"
+            Expect "$version installs" ($code -eq 0 -and (ReadText "$app\version.txt") -eq $version) (Code $code)
+            if ($version -eq '1.0.0') {
+                # What asks who has a file open is loaded only when one is.
+                $held = [IO.File]::Open("$app\version.txt", 'Open', 'Read', 'Read')
+                try { $code = Install '5.0.0' "$dlls\5.0.0.exe" '' '--no-close-apps' } finally { $held.Close() }
+                Expect 'and stays when 5.0.0 finds a file of it in use' ($code -eq 1 -and
+                    (ReadText "$app\version.txt") -eq $version -and
+                    (ReadText "$work\5.0.0.log") -match 'Restart Manager: 1 application') (Code $code)
+            }
+            $code = Uninstall
+            Expect 'and uninstalls' ($code -eq 0 -and -not (Test-Path $app)) (Code $code)
+        }
+    }
+
+    if ($OldToolkit) {
+        Attempt {
+            Step '7. Installing 0.9.0, made with the older outto, for step 8 to update'
+            # With nothing planted near it: it would run that.
+            Copy-Item "$downloads\0.9.0.exe" "$work\0.9.0.exe"
+            $process = Start-Process "$work\0.9.0.exe" '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -WorkingDirectory $system -Wait -PassThru
+            Expect 'it exits with 0' ($process.ExitCode -eq 0) (Code $process.ExitCode)
+            Expect 'version.txt says 0.9.0' ((ReadText "$app\version.txt") -eq '0.9.0') (ReadText "$app\version.txt")
+        }
+    }
+
+    Attempt {
+        Step '8. Installing 1.0.0 beside the planted programs'
+        $code = Install '1.0.0'
+        Expect 'it exits with 0' ($code -eq 0) (Code $code)
+        ExpectInstalled '1.0.0'
+        ExpectReport @('setup')
+    }
+
+    Attempt {
+        Step '9. Updating to 2.0.0, compressed'
+        $code = Install '2.0.0'
+        Expect 'it exits with 0' ($code -eq 0) (Code $code)
+        ExpectInstalled '2.0.0'
+        ExpectReport @('setup', 'sfx')
+    }
+
+    Attempt {
+        Step '10. An update to 3.0.0 that fails'
+        $code = Install '3.0.0'
+        Expect 'it exits with 1: failed, and everything as it was' ($code -eq 1) (Code $code)
+        ExpectInstalled '2.0.0'
+    }
+
+    Attempt {
+        Step '11. Uninstalling, from %TEMP%'
+        $code = Uninstall
+        Expect 'it exits with 0' ($code -eq 0) (Code $code)
+        Expect 'its command before uninstalling ran' (Test-Path "$work\before-uninstall.txt")
+        Expect 'Program Files\Outto Check is gone' (-not (Test-Path $app))
+        Expect 'ProgramData\Outto Check\gone is gone' (-not (Test-Path "$data\gone"))
+        Expect 'ProgramData\Outto Check\kept stays, empty as it is' (Test-Path "$data\kept")
+        Expect 'the shortcut and its folder are gone' (-not (Test-Path (Split-Path $shortcut)))
+        Expect 'it is not in Installed apps' (-not (Test-Path $entry))
+        for ($i = 0; $i -lt 75 -and (Test-Path "$env:TEMP\outto-uninstall-*.exe"); $i++) { Start-Sleep 1 }
+        Expect 'its copy in %TEMP% is gone' (-not (Test-Path "$env:TEMP\outto-uninstall-*.exe"))
+    }
+
+    foreach ($pair in @('1.0.0', '5.0.0'), @('2.0.0', '6.0.0')) {
+        Attempt {
+            Step "12. $($pair[1]) in the place of $($pair[0]), which has just started"
+            $program = "$downloads\swapped-$($pair[0]).exe"
+            Copy-Item "$downloads\$($pair[0]).exe" $program
+            $code = Install $pair[0] $program "$downloads\$($pair[1]).exe"
+            Expect "it installs $($pair[0]), what was started" ($code -eq 0 -and (ReadText "$app\version.txt") -eq $pair[0]) `
+                "$(Code $code); version.txt says $(ReadText "$app\version.txt")"
+            $code = Uninstall
+            Expect 'and uninstalls' ($code -eq 0 -and -not (Test-Path $app)) (Code $code)
+        }
+    }
+
+    Attempt {
+        Step '13. Nothing planted ran'
+        Expect 'no planted program' (-not (Test-Path $evilLog)) (ReadText $evilLog)
+        $code = RunBadly "$downloads\cmd.exe" '' $downloads
+        Expect 'though one does when it is asked to' (Test-Path $evilLog) (Code $code)
+    }
+}
+catch { Expect 'all was made that the steps need' $false "$_ (line $($_.InvocationInfo.ScriptLineNumber))" }
 finally {
+    Step 'Cleaning up'
     foreach ($path in $planted) { Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue }
-    if (Test-Path "$app\.outto\$id\uninstall.exe") {
-        Write-Host "  still installed: uninstall it with `"$app\.outto\$id\uninstall.exe`"" -ForegroundColor Yellow
+    $uninstaller = "$app\.outto\$id\uninstall.exe"
+    if (Test-Path $uninstaller) {
+        Write-Host '  still installed: uninstalling it'
+        try { Start-Process $uninstaller "--dir `"$app`" /VERYSILENT /SUPPRESSMSGBOXES" -WorkingDirectory $system -Wait } catch { Write-Host "  $_" }
     }
-    elseif ($script:failed -eq 0) {
-        Remove-Item -LiteralPath $work, $data -Recurse -Force -ErrorAction SilentlyContinue
+    if ($script:failed -gt 0) {
+        Get-ChildItem -LiteralPath $work -Filter '*.log' -ErrorAction SilentlyContinue | ForEach-Object {
+            Write-Host "  $($_.Name), its warnings, errors and last lines:"
+            $lines = @(Get-Content -LiteralPath $_.FullName)
+            @($lines | Where-Object { $_ -match ' (WARN|ERROR) ' } | Select-Object -Last 10) + @($lines | Select-Object -Last 3) |
+                ForEach-Object { Write-Host "    $_" }
+        }
     }
+    $left = @($app, $data)
+    if ($KeepFiles) { Write-Host "  kept: $work" } else { $left += $work }
+    Remove-Item -LiteralPath $left -Recurse -Force -ErrorAction SilentlyContinue
+    $left = @($left + $entry | Where-Object { Test-Path -LiteralPath $_ })
+    Expect 'nothing is left' ($left.Count -eq 0) ($left -join ', ')
 }
 
 if ($script:failed -eq 0) { Write-Host "`nAll as expected." -ForegroundColor Green }
-else { Write-Host "`n$($script:failed) not as expected. The logs are in $work." -ForegroundColor Red }
+else { Write-Host "`n$($script:failed) not as expected." -ForegroundColor Red }
 Write-Host "`n$manual"
 exit $script:failed

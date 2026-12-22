@@ -7,6 +7,13 @@ fn main() {
         // outto_windows::startup sees to the rest: none from the folder an
         // elevated installer was started in.
         println!("cargo:rustc-link-arg-bins=/DEPENDENTLOADFLAG:0x800");
+        // The flag says nothing of what those DLLs load in turn: rstrtmgr took
+        // bcrypt from that folder. The ones Windows does not keep loaded for
+        // every program wait until they are used, after main has begun.
+        for dll in ["dwmapi", "rstrtmgr", "uxtheme"] {
+            println!("cargo:rustc-link-arg-bins=/DELAYLOAD:{dll}.dll");
+        }
+        println!("cargo:rustc-link-arg-bins=delayimp.lib");
     }
     if std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default() == "windows" {
         let mut res = tauri_winres::WindowsResource::new();
