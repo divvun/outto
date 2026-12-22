@@ -16,6 +16,10 @@ The folder with bin\outto.exe and libexec\outto-{gui,uninstall,sfx}.exe, as
 CI's outto_x86-64-pc-windows-msvc_<version>.zip holds them, or
 target\installer-stage after scripts\build-release.ps1.
 
+.PARAMETER OldToolkit
+The same of an older outto, such as build 35, the release of 24 October 2026:
+an installer made with it is installed first and then updated.
+
 .PARAMETER Rust
 Run outto's own tests first, the ones that need an administrator included. Needs
 nightly Rust and the checkout this script is in.
@@ -25,6 +29,7 @@ powershell -ExecutionPolicy Bypass -File scripts\check-windows-installer.ps1 -To
 #>
 param(
     [string]$Toolkit,
+    [string]$OldToolkit,
     [switch]$Rust,
     [switch]$ManualSteps
 )
@@ -296,12 +301,12 @@ $bytes = New-Object byte[] (64MB)
 [IO.File]::WriteAllBytes("$stage\big.bin", $bytes)
 $bigHash = (Get-FileHash "$stage\big.bin").Hash
 
-function Build([string]$version, [string]$more, [string[]]$options) {
+function Build([string]$version, [string]$more, [string[]]$options, [string]$with = $outto) {
     Set-Content -LiteralPath "$stage\version.txt" -Value $version -Encoding ASCII
     $config = "$work\$version.toml"
     [IO.File]::WriteAllText($config, (Manifest $version $more))
     $ErrorActionPreference = 'Continue'
-    $said = & $outto build --config $config --source $stage --output "$downloads\$version.exe" @options 2>&1 | Out-String
+    $said = & $with build --config $config --source $stage --output "$downloads\$version.exe" @options 2>&1 | Out-String
     @{ code = $LASTEXITCODE; said = $said }
 }
 
@@ -310,6 +315,12 @@ $fail = "[[run]]`nphase = `"after_install`"`ncommand = `"cmd`"`narguments = `"/d
 Expect 'one that unpacks nothing first' ((Build '1.0.0' '' @()).code -eq 0)
 Expect 'a compressed one' ((Build '2.0.0' '' @('--compress')).code -eq 0)
 Expect 'one that fails at the end' ((Build '3.0.0' $fail @()).code -eq 0)
+Expect 'two to put in the place of others' ((Build '5.0.0' '' @()).code -eq 0 -and (Build '6.0.0' '' @('--compress')).code -eq 0)
+if ($OldToolkit) {
+    $old = Join-Path (Resolve-Path -LiteralPath $OldToolkit).Path 'bin\outto.exe'
+    Write-Host "  $(& $old --version)"
+    Expect 'one with the older outto' ((Build '0.9.0' '' @() $old).code -eq 0)
+}
 $unknown = Build '4.0.0' "[[retired]]`nname = `"x`"`n" @()
 Expect 'none from a manifest with a section outto does not know' ($unknown.code -ne 0 -and $unknown.said -match 'unknown field .retired.') $unknown.said
 
@@ -351,19 +362,25 @@ $bad = @{
     COR_PROFILER         = '{11111111-1111-1111-1111-111111111111}'
     COR_PROFILER_PATH    = "$work\evil.dll"
 }
-function RunBadly([string]$program, [string]$arguments, [string]$from) {
+function RunBadly([string]$program, [string]$arguments, [string]$from, [string]$replacement) {
     $info = New-Object Diagnostics.ProcessStartInfo $program, $arguments
     $info.UseShellExecute = $false
     $info.WorkingDirectory = $from
     foreach ($name in $bad.Keys) { $info.EnvironmentVariables[$name] = $bad[$name] }
     $process = [Diagnostics.Process]::Start($info)
+    if ($replacement) {
+        # A running program can't be written to, but it can be renamed.
+        Move-Item -LiteralPath $program "$program.moved"
+        Copy-Item -LiteralPath $replacement $program
+    }
     if (-not $process.WaitForExit(300000)) { $process.Kill(); return 'still running after 5 minutes' }
     $process.ExitCode
 }
-function Install([string]$version) {
+function Install([string]$version, [string]$program = "$downloads\$version.exe", [string]$replacement) {
     Remove-Item "$work\*.json" -ErrorAction SilentlyContinue
-    RunBadly "$downloads\$version.exe" "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /LOG=`"$work\$version.log`"" $downloads
+    RunBadly $program "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /LOG=`"$work\$version.log`"" $downloads $replacement
 }
+function Uninstall { RunBadly "$app\.outto\$id\uninstall.exe" "--dir `"$app`" /VERYSILENT /SUPPRESSMSGBOXES" $env:TEMP }
 function ExpectInstalled([string]$version) {
     Expect "version.txt says $version" ((ReadText "$app\version.txt") -eq $version) (ReadText "$app\version.txt")
     Expect 'the 64 MB file is whole' ((Test-Path "$app\big.bin") -and (Get-FileHash "$app\big.bin").Hash -eq $bigHash)
@@ -405,14 +422,26 @@ function ExpectReport([string[]]$folders) {
     }
     # Says nothing about PROCESSOR_ARCHITECTURE: note what it is on Arm64.
     Write-Host "          PROCESSOR_ARCHITECTURE: $($env32.PROCESSOR_ARCHITECTURE)"
-    if (Test-Path "$work\user.json") {
-        $user = Get-Content -Raw -LiteralPath "$work\user.json" | ConvertFrom-Json
-        Expect 'the command for the signed-in user is not elevated' (-not $user.elevated)
-    }
-    else { Write-Host '          no report from the signed-in user: is nobody signed in to the desktop?' }
+    # Over ssh there is no desktop to borrow a user from, and outto says so and
+    # runs the command as it is itself.
+    $desktop = @(Get-Process explorer -ErrorAction SilentlyContinue |
+            Where-Object SessionId -EQ (Get-Process -Id $PID).SessionId).Count -gt 0
+    if (-not $desktop) { Write-Host '          no desktop in this session: not checked who the signed-in user''s command runs as'; return }
+    $path = "$work\user.json"
+    $user = if (Test-Path $path) { Get-Content -Raw -LiteralPath $path | ConvertFrom-Json }
+    Expect 'the command for the signed-in user is not elevated' ($null -ne $user -and -not $user.elevated)
 }
 
 try {
+    if ($OldToolkit) {
+        Step '5b. Installing 0.9.0, made with the older outto, for step 6 to update'
+        # With nothing planted near it: it would run that.
+        Copy-Item "$downloads\0.9.0.exe" "$work\0.9.0.exe"
+        $process = Start-Process "$work\0.9.0.exe" '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -WorkingDirectory "$env:SystemRoot\System32" -Wait -PassThru
+        Expect 'it exits with 0' ($process.ExitCode -eq 0) "it exited with $($process.ExitCode)"
+        Expect 'version.txt says 0.9.0' ((ReadText "$app\version.txt") -eq '0.9.0') (ReadText "$app\version.txt")
+    }
+
     Step '6. Installing 1.0.0 from the planted folder'
     $code = Install '1.0.0'
     Expect 'it exits with 0' ($code -eq 0) "it exited with $code; see $work\1.0.0.log"
@@ -431,7 +460,7 @@ try {
     ExpectInstalled '2.0.0'
 
     Step '9. Uninstalling, from %TEMP%'
-    $code = RunBadly "$app\.outto\$id\uninstall.exe" "--dir `"$app`" /VERYSILENT /SUPPRESSMSGBOXES" $env:TEMP
+    $code = Uninstall
     Expect 'it exits with 0' ($code -eq 0) "it exited with $code"
     Expect 'its command before uninstalling ran' (Test-Path "$work\before-uninstall.txt")
     Expect 'Program Files\Outto Check is gone' (-not (Test-Path $app))
@@ -442,7 +471,18 @@ try {
     for ($i = 0; $i -lt 75 -and (Test-Path "$env:TEMP\outto-uninstall-*.exe"); $i++) { Start-Sleep 1 }
     Expect 'its copy in %TEMP% is gone' (-not (Test-Path "$env:TEMP\outto-uninstall-*.exe"))
 
-    Step '10. Nothing planted ran'
+    Step '10. Another installer in the place of one that has just started'
+    foreach ($pair in @('1.0.0', '5.0.0'), @('2.0.0', '6.0.0')) {
+        $program = "$downloads\swapped-$($pair[0]).exe"
+        Copy-Item "$downloads\$($pair[0]).exe" $program
+        $code = Install $pair[0] $program "$downloads\$($pair[1]).exe"
+        Expect "it installs $($pair[0]), what was started" ($code -eq 0 -and (ReadText "$app\version.txt") -eq $pair[0]) `
+            "it exited with $code and installed $(ReadText "$app\version.txt")"
+        $code = Uninstall
+        Expect 'and uninstalls' ($code -eq 0 -and -not (Test-Path $app)) "it exited with $code"
+    }
+
+    Step '11. Nothing planted ran'
     Expect 'no planted program' (-not (Test-Path $evilLog)) (ReadText $evilLog)
 }
 finally {
