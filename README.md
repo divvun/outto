@@ -296,11 +296,12 @@ outto refuses a manifest with a section or key it does not know, for its platfor
 
 ## Known gaps
 
-- Fonts, on both systems, and on macOS a file or link target that a `[[symlinks]]` entry replaces, are written over with no backup, so a failed install does not bring the old one back.
+- On macOS, fonts, and a file or link target that a `[[symlinks]]` entry replaces, are written over with no backup, so a failed install does not bring the old one back.
+- On Windows, what `[install_cleanup]` deletes or uninstalls, and the Inno Setup install that `legacy_inno_app_id` names, are gone before the new version goes in, and a failed install does not bring them back.
 - On Windows, a failure after the files are in place, while the manifest, the uninstaller or the Add/Remove Programs entry is written, is reported but not rolled back.
 - These keys are accepted, but nothing reads them yet:
   - both: `logging.*` (use `/LOG`), `upgrade.preserve`, `uninstall.remove_app_dir`, `uninstall.extra_dirs`, `uninstall.extra_files`, and `exclusive` in `[[components]]`. The install directory goes with the package once it is empty, whatever `remove_app_dir` says.
-  - Windows: `package.min_version`, `package.close_applications`, `package.disable_dir_page`, `codesign` in `[[files]]`, `dont_create_key` and `arch` in `[[registry]]`, `hotkey`, `app_user_model_id`, `icon_index`, `run_maximized` and `arch` in `[[shortcuts]]`, `on_uninstall` in `[[services]]`, `arch` in `[[run]]`, and `download_url` in `[[prerequisites]]`.
+  - Windows: `package.min_version`, `package.close_applications`, `package.disable_dir_page`, `codesign` and `restart_replace` in `[[files]]` (a file that stays in use is replaced at the next restart either way), `dont_create_key` and `arch` in `[[registry]]`, `hotkey`, `app_user_model_id`, `icon_index`, `run_maximized` and `arch` in `[[shortcuts]]`, `on_uninstall` in `[[services]]`, `arch` in `[[run]]`, and `download_url` in `[[prerequisites]]`.
   - macOS: `uninstall.display_icon`, `codesign` in `[[files]]`, `on_uninstall` in `[[launchd]]`, `uninstall` in `[[plist]]`, and `arch` everywhere.
 
 ## Building from source

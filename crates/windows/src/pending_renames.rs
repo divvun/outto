@@ -21,17 +21,19 @@
 //!
 //! This happens once, when the install can no longer be rolled back, rather
 //! than as each file is written. Each value is then read once and rewritten
-//! at most once, and a failed install never touches the queue: its rollback
-//! restores the files it replaced together with whatever was queued for
-//! them, so there is nothing for it to restore. After a successful install,
-//! what a cancelled operation was queued for is gone, replaced by the
-//! install's file.
+//! at most once. A failed install takes out only the replacements it queued
+//! itself ([`undo_replacements`]): its rollback restores the files it
+//! replaced together with whatever was queued for them. After a successful
+//! install, what a cancelled operation was queued for is gone, replaced by
+//! the install's file.
 
 use std::collections::HashSet;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use outto_core::actions::files::staged_path;
 use outto_core::callbacks::{InstallerCallbacks, LogLevel};
+use outto_core::error::{InstallerError, InstallerResult};
+use outto_core::manifest::ReplacedAtRestart;
 use outto_core::manifest::orphans::{normalize_lexical, path_key};
 
 const SESSION_MANAGER: &str = r"SYSTEM\CurrentControlSet\Control\Session Manager";
@@ -177,7 +179,7 @@ pub struct InstalledFiles {
 impl InstalledFiles {
     pub fn new<'a>(
         files: impl IntoIterator<Item = &'a Path>,
-        replaced_at_restart: &[(PathBuf, PathBuf)],
+        replaced_at_restart: &[ReplacedAtRestart],
     ) -> Self {
         let mut keys = HashSet::new();
         let mut names = HashSet::new();
@@ -190,10 +192,10 @@ impl InstalledFiles {
         }
         let staged = replaced_at_restart
             .iter()
-            .flat_map(|(staged, _)| {
+            .flat_map(|r| {
                 [
-                    normalize_lexical(&staged.to_string_lossy(), true),
-                    path_key(staged, None, true),
+                    normalize_lexical(&r.staged.to_string_lossy(), true),
+                    path_key(&r.staged, None, true),
                 ]
             })
             .collect();
@@ -273,7 +275,7 @@ impl InstalledFiles {
 /// are installed either way.
 pub fn cancel_clashing(
     files: &[&Path],
-    replaced_at_restart: &[(PathBuf, PathBuf)],
+    replaced_at_restart: &[ReplacedAtRestart],
     callbacks: &dyn InstallerCallbacks,
 ) {
     let mut queued = Vec::new();
@@ -321,6 +323,58 @@ pub fn cancel_clashing(
             ),
         }
     }
+}
+
+/// Undo the replacements a failed install queued for files in use, which it
+/// left as they were: the next restart leaves them too, or moves the copy
+/// there that an earlier install had staged.
+pub fn undo_replacements(
+    replaced_at_restart: &[ReplacedAtRestart],
+    callbacks: &dyn InstallerCallbacks,
+) -> InstallerResult<()> {
+    let failed = |staged: &Path, source| InstallerError::FileOp {
+        path: staged.to_path_buf(),
+        source,
+    };
+    let mut results = Vec::new();
+    // The earlier install queued the same move, so that stays.
+    let mut put_back = HashSet::new();
+    for replaced in replaced_at_restart {
+        let staged = &replaced.staged;
+        if let Some(earlier) = &replaced.earlier {
+            results.push(std::fs::rename(earlier, staged).map_err(|e| failed(staged, e)));
+            put_back.insert(staged);
+        }
+    }
+    let ours: Vec<ReplacedAtRestart> = replaced_at_restart
+        .iter()
+        .filter(|r| !put_back.contains(&r.staged))
+        .cloned()
+        .collect();
+    for replaced in &ours {
+        let staged = &replaced.staged;
+        match std::fs::remove_file(staged) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            removed => results.push(removed.map_err(|e| failed(staged, e))),
+        }
+    }
+    if !ours.is_empty() {
+        // Without the copy, a move left in the queue does nothing.
+        let ours = InstalledFiles::new([], &ours);
+        for value in VALUES {
+            let taken_out = registry::rewrite(value, |ops| {
+                ops.into_iter()
+                    .partition(|op| !op.source_path().is_some_and(|from| ours.is_staged(&from)))
+            });
+            if let Err(e) = taken_out {
+                callbacks.on_log(
+                    LogLevel::Warn,
+                    &format!("Could not take what this install queued out of {value}: {e}"),
+                );
+            }
+        }
+    }
+    results.into_iter().collect()
 }
 
 fn log_cancelled(value: &str, c: &Cancelled, callbacks: &dyn InstallerCallbacks) {
@@ -512,6 +566,7 @@ pub mod registry {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
 
     fn multi_sz(strings: &[&str]) -> Vec<u16> {
         let mut data = Vec::new();
@@ -680,7 +735,12 @@ mod tests {
     fn keeps_the_replacements_the_install_queued() {
         let dest = PathBuf::from(r"C:\App\a.dll");
         let staged = staged_path(&dest);
-        let files = InstalledFiles::new([dest.as_path()], &[(staged.clone(), dest.clone())]);
+        let replaced = ReplacedAtRestart {
+            staged: staged.clone(),
+            dest: dest.clone(),
+            earlier: None,
+        };
+        let files = InstalledFiles::new([dest.as_path()], &[replaced]);
         let own = Operation::new(
             &format!(r"*1\??\{}", staged.display()),
             &format!(r"*1!\??\{}", dest.display()),
@@ -718,6 +778,35 @@ mod tests {
             cancelled[0].other.as_deref(),
             Some(&*staged.to_string_lossy())
         );
+    }
+
+    /// Two files were in use. An earlier install had staged a copy for one.
+    #[test]
+    fn a_failed_install_leaves_the_restart_as_it_was() {
+        let dir = std::env::temp_dir().join(format!("outto_test_undo_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let replaced = ["a.dll", "b.dll"].map(|name| {
+            let dest = dir.join(name);
+            let staged = staged_path(&dest);
+            std::fs::write(&staged, "ours").unwrap();
+            ReplacedAtRestart {
+                earlier: (name == "a.dll").then(|| {
+                    let earlier = dir.join("earlier");
+                    std::fs::write(&earlier, "the earlier install's").unwrap();
+                    earlier
+                }),
+                staged,
+                dest,
+            }
+        });
+        undo_replacements(&replaced, &outto_core::NoOpCallbacks).unwrap();
+        assert_eq!(
+            replaced.map(|r| std::fs::read_to_string(r.staged).ok()),
+            [Some("the earlier install's".to_string()), None]
+        );
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

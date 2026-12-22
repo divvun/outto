@@ -36,70 +36,172 @@ pub fn root_from_str(s: &str) -> InstallerResult<HKEY> {
     }
 }
 
-fn read_existing_value(hkey: HKEY, value_name: &str) -> Option<String> {
-    let name_wide = to_wide(value_name);
-    let mut data_type: u32 = 0;
-    let mut data_size: u32 = 0;
+/// The type and data of a value, as they are in the registry.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Value {
+    pub kind: REG_VALUE_TYPE,
+    pub data: Vec<u8>,
+}
 
-    let result = unsafe {
-        RegQueryValueExW(
-            hkey,
-            name_wide.as_ptr(),
-            std::ptr::null(),
-            &mut data_type,
-            std::ptr::null_mut(),
-            &mut data_size,
-        )
-    };
-    if result != 0 || data_size == 0 {
-        return None;
+impl Value {
+    /// Strings and numbers as such, and anything else in hexadecimal.
+    pub fn text(&self) -> String {
+        match (self.kind, self.data.as_slice()) {
+            (REG_SZ | REG_EXPAND_SZ, data) => {
+                let wide: Vec<u16> = data
+                    .chunks_exact(2)
+                    .map(|c| u16::from_le_bytes([c[0], c[1]]))
+                    .collect();
+                String::from_utf16_lossy(&wide)
+                    .trim_end_matches('\0')
+                    .to_string()
+            }
+            (REG_DWORD, &[a, b, c, d]) => u32::from_le_bytes([a, b, c, d]).to_string(),
+            (REG_QWORD, &[a, b, c, d, e, f, g, h]) => {
+                u64::from_le_bytes([a, b, c, d, e, f, g, h]).to_string()
+            }
+            (_, data) => data.iter().map(|b| format!("{b:02X}")).collect(),
+        }
     }
+}
 
-    let mut buffer = vec![0u8; data_size as usize];
-    let result = unsafe {
-        RegQueryValueExW(
+impl std::fmt::Debug for Value {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "type {} {:?}", self.kind, self.text())
+    }
+}
+
+/// The value `name` of an open key, or the error code Windows gives.
+fn query_value(hkey: HKEY, name: &str) -> Result<Option<Value>, u32> {
+    let name = to_wide(name);
+    let mut size: u32 = 0;
+    loop {
+        let mut kind: REG_VALUE_TYPE = 0;
+        let mut data = vec![0u8; size as usize];
+        let buffer = if data.is_empty() {
+            std::ptr::null_mut()
+        } else {
+            data.as_mut_ptr()
+        };
+        let result = unsafe {
+            RegQueryValueExW(
+                hkey,
+                name.as_ptr(),
+                std::ptr::null(),
+                &mut kind,
+                buffer,
+                &mut size,
+            )
+        };
+        match result {
+            // With no buffer, success only tells the size.
+            0 if data.is_empty() && size > 0 => {}
+            MORE_DATA => {}
+            0 => {
+                data.truncate(size as usize);
+                return Ok(Some(Value { kind, data }));
+            }
+            NOT_FOUND => return Ok(None),
+            error => return Err(error),
+        }
+    }
+}
+
+fn set_value(hkey: HKEY, name: &str, value: &Value) -> Result<(), u32> {
+    let name = to_wide(name);
+    let size = value.data.len() as u32;
+    match unsafe {
+        RegSetValueExW(
             hkey,
-            name_wide.as_ptr(),
+            name.as_ptr(),
+            0,
+            value.kind,
+            value.data.as_ptr(),
+            size,
+        )
+    } {
+        0 => Ok(()),
+        error => Err(error),
+    }
+}
+
+/// The value `name` of `key`, for [`restore_value`] to put back; `None` if
+/// the key or the value does not exist.
+pub fn read_value(root: &str, key: &str, name: &str) -> InstallerResult<Option<Value>> {
+    let failed = |message| InstallerError::Registry {
+        key: format!("{root}\\{key}\\{name}"),
+        message,
+    };
+    let key_wide = to_wide(key);
+    let mut hkey: HKEY = std::ptr::null_mut();
+    match unsafe {
+        RegOpenKeyExW(
+            root_from_str(root)?,
+            key_wide.as_ptr(),
+            0,
+            KEY_READ,
+            &mut hkey,
+        )
+    } {
+        0 => {}
+        NOT_FOUND => return Ok(None),
+        error => return Err(failed(format!("RegOpenKeyExW failed: {error}"))),
+    }
+    let value = query_value(hkey, name);
+    unsafe { RegCloseKey(hkey) };
+    value.map_err(|error| failed(format!("RegQueryValueExW failed: {error}")))
+}
+
+/// Make the value `name` of `key` what [`read_value`] said it was, or delete
+/// it if there was none.
+pub fn restore_value(
+    root: &str,
+    key: &str,
+    name: &str,
+    previous: Option<&Value>,
+) -> InstallerResult<()> {
+    let Some(previous) = previous else {
+        return delete_value(root, key, name);
+    };
+    let failed = |message| InstallerError::Registry {
+        key: format!("{root}\\{key}\\{name}"),
+        message,
+    };
+    let key_wide = to_wide(key);
+    let mut hkey: HKEY = std::ptr::null_mut();
+    let result = unsafe {
+        RegCreateKeyExW(
+            root_from_str(root)?,
+            key_wide.as_ptr(),
+            0,
             std::ptr::null(),
-            &mut data_type,
-            buffer.as_mut_ptr(),
-            &mut data_size,
+            REG_OPTION_NON_VOLATILE,
+            KEY_SET_VALUE,
+            std::ptr::null(),
+            &mut hkey,
+            std::ptr::null_mut(),
         )
     };
     if result != 0 {
-        return None;
+        return Err(failed(format!("RegCreateKeyExW failed: {result}")));
     }
+    let result = set_value(hkey, name, previous);
+    unsafe { RegCloseKey(hkey) };
+    result.map_err(|error| failed(format!("RegSetValueExW failed: {error}")))
+}
 
-    match data_type {
-        REG_SZ | REG_EXPAND_SZ => {
-            let wide: Vec<u16> = buffer
-                .chunks_exact(2)
-                .map(|c| u16::from_le_bytes([c[0], c[1]]))
-                .collect();
-            Some(
-                String::from_utf16_lossy(&wide)
-                    .trim_end_matches('\0')
-                    .to_string(),
-            )
-        }
-        REG_DWORD if buffer.len() >= 4 => {
-            let val = u32::from_le_bytes([buffer[0], buffer[1], buffer[2], buffer[3]]);
-            Some(val.to_string())
-        }
-        REG_QWORD if buffer.len() >= 8 => {
-            let val = u64::from_le_bytes([
-                buffer[0], buffer[1], buffer[2], buffer[3], buffer[4], buffer[5], buffer[6],
-                buffer[7],
-            ]);
-            Some(val.to_string())
-        }
-        _ => Some(
-            buffer
-                .iter()
-                .map(|b| format!("{b:02X}"))
-                .collect::<String>(),
-        ),
+pub fn key_exists(root: &str, key: &str) -> InstallerResult<bool> {
+    let hkey = open_for_read(root_from_str(root)?, key);
+    if let Some(hkey) = hkey {
+        unsafe { RegCloseKey(hkey) };
     }
+    Ok(hkey.is_some())
+}
+
+/// What an open key's value says, if it is there and not empty.
+fn read_existing_value(hkey: HKEY, value_name: &str) -> Option<String> {
+    let value = query_value(hkey, value_name).ok().flatten()?;
+    (!value.data.is_empty()).then(|| value.text())
 }
 
 pub fn apply_registry_entry(
@@ -162,7 +264,10 @@ pub fn apply_registry_entry(
             other => other.to_string(),
         };
 
-        let previous = read_existing_value(hkey, &val.name);
+        let previous = query_value(hkey, &val.name).map_err(|error| InstallerError::Registry {
+            key: format!("{root_name}\\{key}\\{}", val.name),
+            message: format!("RegQueryValueExW failed: {error}"),
+        })?;
 
         set_registry_value(hkey, &val.name, &val.value_type, &resolved_data)?;
 
@@ -170,7 +275,7 @@ pub fn apply_registry_entry(
             root: root_name.to_string(),
             key: key.clone(),
             value_name: val.name.clone(),
-            previous_data: previous,
+            previous,
             on_uninstall: entry.uninstall.clone(),
         });
 
@@ -286,6 +391,8 @@ pub fn parse_qword(data: &str) -> Result<u64, String> {
 /// Win32 `ERROR_FILE_NOT_FOUND`: the key or value is already gone, which for
 /// an uninstall is success.
 const NOT_FOUND: u32 = 2;
+/// Win32 `ERROR_MORE_DATA`: the buffer is too small.
+const MORE_DATA: u32 = 234;
 
 pub fn delete_key(root: &str, key: &str) -> InstallerResult<()> {
     let hroot = root_from_str(root)?;

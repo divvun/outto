@@ -1,3 +1,4 @@
+use crate::actions::registry;
 use crate::manifest::Action;
 use outto_core::callbacks::{InstallerCallbacks, LogLevel};
 use outto_core::config::{EnvAction, EnvScope, EnvironmentEntry, VariableResolver};
@@ -64,19 +65,15 @@ pub fn apply_env_entry(
         ),
     );
 
-    let previous_value = {
-        let prev = read_env_var(&entry.name, &entry.scope)?;
-
-        let computed = compute_env_value(&entry.action, prev.as_deref(), &value);
-        let new_value = match computed {
-            Some(v) => v,
-            None => return Ok(()),
-        };
-
-        write_env_var(&entry.name, &new_value, &entry.scope)?;
-        broadcast_settings_change();
-        prev
+    let (root, key) = env_registry_location(&entry.scope);
+    let previous = registry::read_value(root, key, &entry.name)?;
+    let previous_value = previous.as_ref().map(registry::Value::text);
+    let Some(new_value) = compute_env_value(&entry.action, previous_value.as_deref(), &value)
+    else {
+        return Ok(());
     };
+    write_env_var(&entry.name, &new_value, &entry.scope)?;
+    broadcast_settings_change();
 
     manifest.record(Action::EnvironmentVariableSet {
         name: entry.name.clone(),
@@ -84,6 +81,7 @@ pub fn apply_env_entry(
         action: action_str.to_string(),
         value,
         previous_value,
+        previous,
     });
 
     Ok(())
@@ -98,83 +96,27 @@ fn to_wide(s: &str) -> Vec<u16> {
         .collect()
 }
 
-fn env_registry_location(
-    scope: &EnvScope,
-) -> (windows_sys::Win32::System::Registry::HKEY, &'static str) {
-    use windows_sys::Win32::System::Registry::*;
+/// The key the variables of `scope` are in, as its root and its path.
+fn env_registry_location(scope: &EnvScope) -> (&'static str, &'static str) {
     match scope {
         EnvScope::System => (
-            HKEY_LOCAL_MACHINE,
+            "HKLM",
             "SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment",
         ),
-        EnvScope::User => (HKEY_CURRENT_USER, "Environment"),
+        EnvScope::User => ("HKCU", "Environment"),
     }
 }
 
 fn read_env_var(name: &str, scope: &EnvScope) -> InstallerResult<Option<String>> {
-    use windows_sys::Win32::System::Registry::*;
-
-    let (hkey_root, subkey) = env_registry_location(scope);
-    let key_wide = to_wide(subkey);
-    let name_wide = to_wide(name);
-
-    let mut hkey: HKEY = std::ptr::null_mut();
-    let result = unsafe { RegOpenKeyExW(hkey_root, key_wide.as_ptr(), 0, KEY_READ, &mut hkey) };
-    if result != 0 {
-        return Ok(None);
-    }
-
-    let mut data_type: u32 = 0;
-    let mut data_size: u32 = 0;
-
-    let result = unsafe {
-        RegQueryValueExW(
-            hkey,
-            name_wide.as_ptr(),
-            std::ptr::null(),
-            &mut data_type,
-            std::ptr::null_mut(),
-            &mut data_size,
-        )
-    };
-
-    if result != 0 {
-        unsafe { RegCloseKey(hkey) };
-        return Ok(None);
-    }
-
-    let mut buffer = vec![0u8; data_size as usize];
-    let result = unsafe {
-        RegQueryValueExW(
-            hkey,
-            name_wide.as_ptr(),
-            std::ptr::null(),
-            &mut data_type,
-            buffer.as_mut_ptr(),
-            &mut data_size,
-        )
-    };
-    unsafe { RegCloseKey(hkey) };
-
-    if result != 0 {
-        return Ok(None);
-    }
-
-    let wide: Vec<u16> = buffer
-        .chunks_exact(2)
-        .map(|chunk| u16::from_le_bytes([chunk[0], chunk[1]]))
-        .collect();
-    let value = String::from_utf16_lossy(&wide)
-        .trim_end_matches('\0')
-        .to_string();
-
-    Ok(Some(value))
+    let (root, key) = env_registry_location(scope);
+    Ok(registry::read_value(root, key, name)?.map(|value| value.text()))
 }
 
 fn write_env_var(name: &str, value: &str, scope: &EnvScope) -> InstallerResult<()> {
     use windows_sys::Win32::System::Registry::*;
 
-    let (hkey_root, subkey) = env_registry_location(scope);
+    let (root, subkey) = env_registry_location(scope);
+    let hkey_root = registry::root_from_str(root)?;
     let key_wide = to_wide(subkey);
     let name_wide = to_wide(name);
     let value_wide = to_wide(value);
@@ -236,6 +178,63 @@ fn broadcast_settings_change() {
     }
 }
 
+fn scope_from_str(scope: &str) -> EnvScope {
+    match scope {
+        "system" => EnvScope::System,
+        _ => EnvScope::User,
+    }
+}
+
+/// Undo a change for a failed install: the variable is again what it was,
+/// `previous`, which can already have had `value` in it. If something else,
+/// such as a `[[run]]` command, has added to it since, that stays.
+pub fn restore_env_var(
+    name: &str,
+    scope: &str,
+    action: &str,
+    value: &str,
+    previous: Option<&registry::Value>,
+) -> InstallerResult<()> {
+    let scope = scope_from_str(scope);
+    let current = read_env_var(name, &scope)?;
+    let action = match action {
+        "append" => EnvAction::Append,
+        "prepend" => EnvAction::Prepend,
+        "remove" => EnvAction::Remove,
+        _ => EnvAction::Set,
+    };
+    let before = previous.map(registry::Value::text);
+    let ours = compute_env_value(&action, before.as_deref(), value);
+    let undone = match (&action, &current) {
+        _ if current == ours => None,
+        (EnvAction::Set, _) | (_, None) => None,
+        (EnvAction::Remove, Some(current)) => {
+            compute_env_value(&EnvAction::Append, Some(current), value)
+        }
+        (EnvAction::Append | EnvAction::Prepend, Some(current)) => {
+            let mut parts: Vec<&str> = current.split(';').collect();
+            let added = match action {
+                EnvAction::Prepend => parts.iter().position(|part| *part == value),
+                _ => parts.iter().rposition(|part| *part == value),
+            };
+            if let Some(added) = added {
+                parts.remove(added);
+            }
+            Some(parts.join(";"))
+        }
+    };
+    match undone {
+        Some(undone) => write_env_var(name, &undone, &scope)?,
+        None => {
+            let (root, key) = env_registry_location(&scope);
+            registry::restore_value(root, key, name, previous)?;
+        }
+    }
+    broadcast_settings_change();
+    Ok(())
+}
+
+/// Undo a change on uninstall.
 pub fn rollback_env_var(
     name: &str,
     scope: &str,
@@ -243,10 +242,7 @@ pub fn rollback_env_var(
     value: &str,
     previous_value: Option<&str>,
 ) -> InstallerResult<()> {
-    let env_scope = match scope {
-        "system" => EnvScope::System,
-        _ => EnvScope::User,
-    };
+    let env_scope = scope_from_str(scope);
 
     match action {
         "append" | "prepend" => {
@@ -286,7 +282,8 @@ pub fn rollback_env_var(
 fn delete_env_var(name: &str, scope: &EnvScope) -> InstallerResult<()> {
     use windows_sys::Win32::System::Registry::*;
 
-    let (hkey_root, subkey) = env_registry_location(scope);
+    let (root, subkey) = env_registry_location(scope);
+    let hkey_root = registry::root_from_str(root)?;
     let key_wide = to_wide(subkey);
     let name_wide = to_wide(name);
 

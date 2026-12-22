@@ -56,7 +56,7 @@ Every mutation is recorded as an `Action` variant *before* it completes. Install
 
 To add a new action type:
 1. Add a variant to the platform's `Action` enum (data-only — no runtime behaviour yet).
-2. Record it from the relevant action module *after* the mutation succeeds, capturing whatever previous-state info is needed to undo.
+2. Record it from the relevant action module, with what the mutation replaces, which a failed update has to put back: the version before it stays installed. If the mutation can fail halfway, record it first. On Windows that state goes in a `previous` field with `#[serde(skip)]`, since a receipt has no use for it, and `crates/windows/tests/failed_update.rs` compares everything before and after a failed update.
 3. Extend `impl RollbackAction for <PlatformAction>` with the reverse.
 4. If admin-only, add an `#[ignore]` integration test.
 

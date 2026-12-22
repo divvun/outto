@@ -420,30 +420,51 @@ fn test_registry_value_rollback_deletes_when_no_previous() {
     assert_eq!(read_hkcu_string(key, "TempVal"), None);
 }
 
+/// A value is a number again, not the text of one, whatever type it was
+/// given.
 #[test]
 fn test_registry_value_rollback_restores_previous() {
     let mut cleanup = TestCleanup::new();
     let key = "Software\\OuttoTest_rollback_prev";
     cleanup.track_key(key);
 
-    let key_wide = to_wide(key);
-    unsafe { RegDeleteKeyW(HKEY_CURRENT_USER, key_wide.as_ptr()) };
+    let original = registry::Value {
+        kind: REG_DWORD,
+        data: 5u32.to_le_bytes().to_vec(),
+    };
+    registry::restore_value("HKCU", key, "RestoreMe", Some(&original)).unwrap();
 
-    // Set original value
-    write_hkcu_string(key, "RestoreMe", "original");
-
-    // Overwrite it
-    write_hkcu_string(key, "RestoreMe", "overwritten");
+    let resolver = path_resolver_new(std::path::Path::new("C:\\test"), "Test", "1.0.0");
+    let mut manifest = InstallManifest::new(
+        "test",
+        "Test",
+        "1.0.0",
+        std::path::Path::new("C:\\test"),
+        vec![],
+    );
+    let entry = RegistryEntry {
+        root: RegistryRoot::Hkcu,
+        key: key.to_string(),
+        values: vec![RegistryValue {
+            name: "RestoreMe".to_string(),
+            value_type: RegistryValueType::String,
+            data: toml::Value::String("overwritten".to_string()),
+        }],
+        uninstall: UninstallBehavior::default(),
+        component: None,
+        arch: None,
+        dont_create_key: false,
+    };
+    registry::apply_registry_entry(&entry, &resolver, &mut manifest, &NoOpCallbacks).unwrap();
     assert_eq!(
         read_hkcu_string(key, "RestoreMe"),
         Some("overwritten".to_string())
     );
 
-    // Restore via set_string_value (simulating rollback)
-    registry::set_string_value("HKCU", key, "RestoreMe", "original").unwrap();
+    rollback::rollback_actions(&manifest.actions, &NoOpCallbacks, true).unwrap();
     assert_eq!(
-        read_hkcu_string(key, "RestoreMe"),
-        Some("original".to_string())
+        registry::read_value("HKCU", key, "RestoreMe").unwrap(),
+        Some(original)
     );
 }
 
@@ -892,7 +913,7 @@ fn test_shortcut_creation_basic() {
 
     assert!(manifest.actions.iter().any(|a| matches!(
         a,
-        ActionRecord::ShortcutCreated { path } if path == &lnk_path
+        ActionRecord::ShortcutCreated { path, .. } if path == &lnk_path
     )));
 }
 
@@ -956,6 +977,7 @@ fn test_shortcut_rollback_deletes_file() {
     // Rollback should remove it
     let actions = vec![ActionRecord::ShortcutCreated {
         path: lnk_path.clone(),
+        previous: None,
     }];
     let callbacks = NoOpCallbacks;
     rollback::rollback_actions(&actions, &callbacks, true).unwrap();
@@ -2009,7 +2031,7 @@ fn test_shortcut_scope_and_subfolder() {
         assert!(
             matches!(
                 manifest.actions.last(),
-                Some(ActionRecord::ShortcutCreated { path }) if path == &lnk
+                Some(ActionRecord::ShortcutCreated { path, .. }) if path == &lnk
             ),
             "{:?}",
             manifest.actions.last()

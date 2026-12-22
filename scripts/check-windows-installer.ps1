@@ -279,6 +279,7 @@ $app = Join-Path $env:ProgramFiles 'Outto Check'
 $data = Join-Path $env:ProgramData 'Outto Check'
 $private = Join-Path $env:ProgramData 'outto'
 $entry = "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\$id"
+$registry = 'HKLM:\SOFTWARE\Outto Check'
 $shortcut = Join-Path $env:ProgramData 'Microsoft\Windows\Start Menu\Programs\Outto Check\Outto Check.lnk'
 $evilLog = Join-Path $work 'evil.log'
 $planted = @()
@@ -337,8 +338,15 @@ permissions = [{ identity = "*S-1-5-32-545", access = "modify" }]
 [[shortcuts]]
 name = "Outto Check"
 target = "#{sys}/notepad.exe"
+description = "Version $version"
 location = "start_menu"
 subfolder = "Outto Check"
+
+[[registry]]
+root = "hklm"
+key = 'SOFTWARE\Outto Check'
+uninstall = "remove_key"
+values = [{ name = "Major", type = "dword", data = $(([version]$version).Major) }]
 
 [[prerequisites]]
 name = "cmd"
@@ -457,6 +465,15 @@ function ExpectInstalled([string]$version) {
     $left = @(Get-ChildItem -LiteralPath $private -Directory -ErrorAction SilentlyContinue | Where-Object Name -Match '^(setup|sfx)-')
     Expect 'no unpacked files are left' ($left.Count -eq 0) ($left.Name -join ', ')
     Expect 'no backups are left' (@(Get-ChildItem -LiteralPath $app -Recurse -Filter '*.bak' -ErrorAction SilentlyContinue).Count -eq 0)
+}
+# What an update writes over besides files.
+function Replaced {
+    $key = Get-Item $registry -ErrorAction SilentlyContinue
+    [ordered]@{
+        'the shortcut'                    = (Get-FileHash -LiteralPath $shortcut -ErrorAction SilentlyContinue).Hash
+        'the number in the registry'      = if ($key) { "$($key.GetValue('Major')), $($key.GetValueKind('Major'))" }
+        'who may change Outto Check\gone' = Sddl "$data\gone"
+    }
 }
 function ExpectReport([string[]]$folders) {
     $path = "$work\elevated.json"
@@ -608,9 +625,12 @@ try {
 
     Attempt {
         Step '10. An update to 3.0.0 that fails'
+        $was = Replaced
         $code = Install '3.0.0'
         Expect 'it exits with 1: failed, and everything as it was' ($code -eq 1) (Code $code)
         ExpectInstalled '2.0.0'
+        $is = Replaced
+        foreach ($name in $was.Keys) { Expect "$name is as it was" ($is[$name] -eq $was[$name]) "$($is[$name]), not $($was[$name])" }
     }
 
     Attempt {
@@ -623,6 +643,7 @@ try {
         Expect 'ProgramData\Outto Check\kept stays, empty as it is' (Test-Path "$data\kept")
         Expect 'the shortcut and its folder are gone' (-not (Test-Path (Split-Path $shortcut)))
         Expect 'it is not in Installed apps' (-not (Test-Path $entry))
+        Expect 'its registry key is gone' (-not (Test-Path $registry))
         for ($i = 0; $i -lt 75 -and (Test-Path "$env:TEMP\outto-uninstall-*.exe"); $i++) { Start-Sleep 1 }
         Expect 'its copy in %TEMP% is gone' (-not (Test-Path "$env:TEMP\outto-uninstall-*.exe"))
     }
@@ -664,7 +685,7 @@ finally {
                 ForEach-Object { Write-Host "    $_" }
         }
     }
-    $left = @($app, $data)
+    $left = @($app, $data, $registry)
     if ($KeepFiles) { Write-Host "  kept: $work" } else { $left += $work }
     Remove-Item -LiteralPath $left -Recurse -Force -ErrorAction SilentlyContinue
     $left = @($left + $entry | Where-Object { Test-Path -LiteralPath $_ })

@@ -934,6 +934,122 @@ overwrite = "always"
         outto_windows::uninstall_package(&installed, "no.divvun.outto-test.restart-queue", &logs)
             .unwrap();
     }
+
+    /// A failed install takes the replacement of a file in use out of the
+    /// queue again. Where an earlier install had queued one, that one stays,
+    /// with its copy.
+    #[test]
+    #[ignore]
+    fn test_admin_failed_install_leaves_the_restart_as_it_was() {
+        super::assert_admin();
+        let test_dir = std::env::temp_dir().join("outto_test_restart_failed");
+        let _ = std::fs::remove_dir_all(&test_dir);
+        let _dequeue = Dequeue(test_dir.clone());
+        let installed = test_dir.join("installed");
+        std::fs::create_dir_all(&installed).unwrap();
+        let uninstaller = test_dir.join("uninstall.exe");
+        std::fs::write(&uninstaller, b"MZ").unwrap();
+
+        let logs = Logs::default();
+        let install = |version: &str, exit: i32| {
+            let source = test_dir.join(format!("source-{version}"));
+            std::fs::create_dir_all(&source).unwrap();
+            for name in ["a.dll", "b.dll"] {
+                std::fs::write(source.join(name), version).unwrap();
+            }
+            let config = outto_core::Config::from_toml(&format!(
+                r##"
+[package]
+id = "no.divvun.outto-test.restart-failed"
+name = "OuttoRestartFailedTest"
+version = "{version}"
+
+[reboot]
+restart_manager = false
+
+[[files]]
+source = "*.dll"
+dest = "#{{app}}"
+overwrite = "always"
+
+[[run]]
+phase = "after_install"
+command = "cmd"
+arguments = "/d /c exit {exit}"
+wait = true
+show = "hidden"
+required = true
+"##
+            ))
+            .unwrap();
+            outto_windows::install(
+                &config,
+                &InstallOptions {
+                    source_dir: source,
+                    install_dir: Some(installed.clone()),
+                    selected_components: None,
+                    uninstall_exe: Some(uninstaller.clone()),
+                    close_apps: true,
+                },
+                &logs,
+            )
+        };
+        install("1.0.0", 0).unwrap();
+
+        // Without FILE_SHARE_DELETE, so it could not even be moved aside.
+        let hold = |name: &str| {
+            use std::os::windows::fs::OpenOptionsExt;
+            std::fs::OpenOptions::new()
+                .read(true)
+                .share_mode(windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ)
+                .open(installed.join(name))
+                .unwrap()
+        };
+        let a = hold("a.dll");
+        install("2.0.0", 0).unwrap();
+        let b = hold("b.dll");
+        let state = || {
+            let mut files: Vec<(String, String)> = std::fs::read_dir(&installed)
+                .unwrap()
+                .map(|entry| entry.unwrap().path())
+                .filter(|path| path.is_file())
+                .map(|path| {
+                    let contents = std::fs::read_to_string(&path).unwrap();
+                    (path.display().to_string(), contents)
+                })
+                .collect();
+            files.sort();
+            let (mut ours, others) = queued(&test_dir);
+            // The same move twice does no more than once.
+            ours.sort();
+            ours.dedup();
+            (files, ours, others)
+        };
+        let before = state();
+        let staged = outto_core::actions::files::staged_path(&installed.join("a.dll"));
+        assert!(
+            before
+                .0
+                .contains(&(staged.display().to_string(), "2.0.0".to_string())),
+            "{before:?}"
+        );
+
+        let result = install("3.0.0", 7);
+        let log = logs.0.lock().unwrap().join("\n");
+        assert!(
+            matches!(result, Err(InstallerError::CommandExec { .. })),
+            "{result:?}\n{log}"
+        );
+        assert!(
+            log.contains("b.dll is in use; it will be replaced"),
+            "{log}"
+        );
+        assert_eq!(state(), before, "{log}");
+
+        drop((a, b));
+        outto_windows::uninstall_package(&installed, "no.divvun.outto-test.restart-failed", &logs)
+            .unwrap();
+    }
 }
 
 // ---------------------------------------------------------------------------

@@ -1,6 +1,7 @@
 pub mod orphans;
 pub mod rollback;
 
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -31,6 +32,7 @@ pub enum CoreAction {
         uninst_remove_readonly: bool,
         #[serde(default)]
         uninst_restart_delete: bool,
+        /// The file was in use, so the install left it to the next restart.
         #[serde(default)]
         restart_replace: bool,
     },
@@ -143,11 +145,27 @@ pub struct InstallManifest<A> {
     #[serde(skip)]
     pub kept_files: Vec<PathBuf>,
 
-    /// Transient: destinations that were in use, each with the staged copy
-    /// that replaces it at the next restart, as `(staged, dest)`. Not part of
-    /// the persisted receipt.
+    /// Transient: the destinations this install has written, as
+    /// [`orphans::path_key`]s of what is there now. Not part of the persisted
+    /// receipt.
     #[serde(skip)]
-    pub replaced_at_restart: Vec<(PathBuf, PathBuf)>,
+    pub written_files: HashSet<String>,
+
+    /// Transient: destinations that were in use, which the next restart
+    /// replaces. Not part of the persisted receipt.
+    #[serde(skip)]
+    pub replaced_at_restart: Vec<ReplacedAtRestart>,
+}
+
+/// A file that was in use, so that the next restart replaces it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReplacedAtRestart {
+    /// The new file, which the restart moves to `dest`.
+    pub staged: PathBuf,
+    pub dest: PathBuf,
+    /// The copy an earlier install had at `staged`, waiting for the same
+    /// restart, for a failed install to put back.
+    pub earlier: Option<PathBuf>,
 }
 
 impl<A> InstallManifest<A> {
@@ -169,6 +187,7 @@ impl<A> InstallManifest<A> {
             refuse_uninstall_while: Vec::new(),
             reboot_needed: false,
             kept_files: Vec::new(),
+            written_files: HashSet::new(),
             replaced_at_restart: Vec::new(),
         }
     }

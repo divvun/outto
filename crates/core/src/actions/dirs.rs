@@ -6,9 +6,8 @@ use crate::config::{DirEntry, VariableResolver};
 use crate::error::{InstallerError, InstallerResult};
 use crate::manifest::{CoreAction, InstallManifest};
 
-/// Create a directory from a `DirEntry`. On Windows, applies file attributes
-/// and (via `permissions`) icacls ACL entries after creation; these are handled
-/// by the windows crate's action pipeline, not here.
+/// Create a directory from a `DirEntry`. Its attributes and permissions are
+/// handled by the windows crate's action pipeline, not here.
 pub fn create_directory<A>(
     entry: &DirEntry,
     resolver: &VariableResolver,
@@ -26,11 +25,6 @@ where
             &format!("Dirs: creating {}", path.display()),
         );
         create_dir_all_recorded(&path, manifest)?;
-    }
-
-    #[cfg(windows)]
-    if let Some(ref attribs) = entry.attribs {
-        super::files::apply_attribs(&path, attribs);
     }
 
     Ok(())

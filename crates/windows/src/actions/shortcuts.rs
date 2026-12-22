@@ -4,6 +4,7 @@ use std::path::PathBuf;
 use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 
 use crate::manifest::Action;
+use crate::previous_file::PreviousFile;
 use outto_core::callbacks::{InstallerCallbacks, LogLevel};
 use outto_core::config::{Privileges, ShortcutEntry, VariableResolver};
 use outto_core::error::{InstallerError, InstallerResult};
@@ -67,6 +68,13 @@ pub fn create_shortcut(
         .map(|i| resolver.resolve(i))
         .transpose()?;
 
+    // Before it is written, so that a failed install puts back the shortcut
+    // of the version it was to replace.
+    manifest.record(Action::ShortcutCreated {
+        path: shortcut_path.clone(),
+        previous: PreviousFile::read(&shortcut_path)?,
+    });
+
     create_shortcut_powershell(
         &shortcut_path,
         &target,
@@ -74,13 +82,7 @@ pub fn create_shortcut(
         working_dir.as_deref(),
         icon.as_deref(),
         entry.description.as_deref(),
-    )?;
-
-    manifest.record(Action::ShortcutCreated {
-        path: shortcut_path,
-    });
-
-    Ok(())
+    )
 }
 
 fn create_shortcut_powershell(

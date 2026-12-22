@@ -20,14 +20,15 @@ use outto_core::config::Privileges;
 use outto_core::logfile;
 use windows_sys::Win32::Foundation::{ERROR_ALREADY_EXISTS, HANDLE, LocalFree};
 use windows_sys::Win32::Security::Authorization::{
+    ConvertSecurityDescriptorToStringSecurityDescriptorW,
     ConvertStringSecurityDescriptorToSecurityDescriptorW, GetSecurityInfo, SDDL_REVISION_1,
     SE_FILE_OBJECT, SetSecurityInfo,
 };
 use windows_sys::Win32::Security::{
-    ACL, DACL_SECURITY_INFORMATION, GetSecurityDescriptorDacl, GetSecurityDescriptorOwner,
-    IsWellKnownSid, OWNER_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION,
-    PSECURITY_DESCRIPTOR, PSID, SECURITY_ATTRIBUTES, WinBuiltinAdministratorsSid,
-    WinLocalSystemSid,
+    ACL, DACL_SECURITY_INFORMATION, GetSecurityDescriptorControl, GetSecurityDescriptorDacl,
+    GetSecurityDescriptorOwner, IsWellKnownSid, OWNER_SECURITY_INFORMATION,
+    PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, SE_DACL_PROTECTED,
+    SECURITY_ATTRIBUTES, WinBuiltinAdministratorsSid, WinLocalSystemSid,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     BY_HANDLE_FILE_INFORMATION, CreateDirectoryW, DELETE, FILE_ATTRIBUTE_REPARSE_POINT,
@@ -243,10 +244,10 @@ fn owned_by_administrators_or_system(handle: HANDLE) -> io::Result<bool> {
 }
 
 /// A security descriptor the system allocated, freed when dropped.
-struct SecurityDescriptor(PSECURITY_DESCRIPTOR);
+pub(crate) struct SecurityDescriptor(pub(crate) PSECURITY_DESCRIPTOR);
 
 impl SecurityDescriptor {
-    fn from_sddl(sddl: &str) -> io::Result<Self> {
+    pub(crate) fn from_sddl(sddl: &str) -> io::Result<Self> {
         let wide: Vec<u16> = sddl.encode_utf16().chain(std::iter::once(0)).collect();
         let mut descriptor: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
         let ok = unsafe {
@@ -263,7 +264,7 @@ impl SecurityDescriptor {
         Ok(Self(descriptor))
     }
 
-    fn owner_and_dacl(&self) -> io::Result<(PSID, *mut ACL)> {
+    pub(crate) fn owner_and_dacl(&self) -> io::Result<(PSID, *mut ACL)> {
         let mut owner: PSID = std::ptr::null_mut();
         let mut dacl: *mut ACL = std::ptr::null_mut();
         let (mut defaulted, mut present) = (0, 0);
@@ -275,6 +276,36 @@ impl SecurityDescriptor {
             return Err(io::Error::last_os_error());
         }
         Ok((owner, dacl))
+    }
+
+    /// Whether the DACL takes nothing from the folder the object is in.
+    pub(crate) fn dacl_is_protected(&self) -> io::Result<bool> {
+        let (mut control, mut revision) = (0, 0);
+        if unsafe { GetSecurityDescriptorControl(self.0, &mut control, &mut revision) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(control & SE_DACL_PROTECTED != 0)
+    }
+
+    pub(crate) fn dacl_sddl(&self) -> io::Result<String> {
+        let mut text: *mut u16 = std::ptr::null_mut();
+        let mut len: u32 = 0;
+        let ok = unsafe {
+            ConvertSecurityDescriptorToStringSecurityDescriptorW(
+                self.0,
+                SDDL_REVISION_1,
+                DACL_SECURITY_INFORMATION,
+                &mut text,
+                &mut len,
+            )
+        };
+        if ok == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let units = unsafe { std::slice::from_raw_parts(text, len as usize) };
+        let sddl = String::from_utf16_lossy(units);
+        unsafe { LocalFree(text.cast()) };
+        Ok(sddl.trim_end_matches('\0').to_string())
     }
 }
 

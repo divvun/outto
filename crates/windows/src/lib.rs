@@ -18,6 +18,7 @@ pub mod package_log;
 pub mod paths;
 pub mod pe;
 pub mod pending_renames;
+pub mod previous_file;
 pub mod private_dir;
 pub mod restart_manager;
 pub mod retire;
@@ -227,6 +228,7 @@ pub fn install(
         &options.selected_components,
         &resolver,
         &mut install_manifest,
+        old_manifest.as_ref(),
         callbacks,
         options.close_apps,
     );
@@ -419,7 +421,12 @@ pub fn install(
             );
 
             let rollback_result =
-                rollback::rollback_actions(&install_manifest.actions, callbacks, true);
+                rollback::rollback_actions(&install_manifest.actions, callbacks, true).and(
+                    pending_renames::undo_replacements(
+                        &install_manifest.replaced_at_restart,
+                        callbacks,
+                    ),
+                );
 
             match rollback_result {
                 Ok(()) => {
@@ -683,7 +690,7 @@ fn remove_orphaned_shortcuts(
         m.actions
             .iter()
             .filter_map(|a| match a {
-                WindowsAction::ShortcutCreated { path } => Some(path.clone()),
+                WindowsAction::ShortcutCreated { path, .. } => Some(path.clone()),
                 _ => None,
             })
             .collect()
@@ -761,13 +768,15 @@ fn installed_by_actions(manifest: &InstallManifest<WindowsAction>) -> Vec<&std::
         .iter()
         .filter_map(|a| match a {
             WindowsAction::FontInstalled { file, .. } => Some(file.as_path()),
-            WindowsAction::ShortcutCreated { path } => Some(path.as_path()),
+            WindowsAction::ShortcutCreated { path, .. } => Some(path.as_path()),
             _ => None,
         })
         .collect()
 }
 
-/// Detach the backups of overwritten files from a committed install.
+/// Detach from a committed install what only a failed one uses: the backups of
+/// overwritten files, which this returns, and the records of what is not undone
+/// on uninstall.
 ///
 /// Backups exist so a failed install can be rolled back. Once the install has
 /// succeeded nothing uses them: like Inno Setup (and MSI), uninstall removes
@@ -775,6 +784,16 @@ fn installed_by_actions(manifest: &InstallManifest<WindowsAction>) -> Vec<&std::
 /// `foo.dll.bak` next to every replaced file — in System32 too — only leaves
 /// clutter until uninstall, or forever if an upgrade drops the file.
 fn take_backups(manifest: &mut InstallManifest<WindowsAction>) -> Vec<PathBuf> {
+    manifest.actions.retain(|a| {
+        !matches!(
+            a,
+            WindowsAction::ComReplaced { .. } | WindowsAction::AttributesSet { .. }
+        )
+    });
+    let staged_earlier = manifest
+        .replaced_at_restart
+        .iter_mut()
+        .filter_map(|r| r.earlier.take());
     manifest
         .actions
         .iter_mut()
@@ -782,6 +801,7 @@ fn take_backups(manifest: &mut InstallManifest<WindowsAction>) -> Vec<PathBuf> {
             WindowsAction::FileCopied { backup, .. } => backup.take(),
             _ => None,
         })
+        .chain(staged_earlier)
         .collect()
 }
 

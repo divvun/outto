@@ -5,7 +5,8 @@ use std::time::SystemTime;
 use crate::callbacks::{InstallerCallbacks, LogLevel, Prompt, PromptResponse};
 use crate::config::{FileEntry, OverwritePolicy, VariableResolver};
 use crate::error::{InstallerError, InstallerResult};
-use crate::manifest::{CoreAction, InstallManifest};
+use crate::manifest::orphans::path_key;
+use crate::manifest::{CoreAction, InstallManifest, ReplacedAtRestart};
 
 /// A platform hook for freeing a destination file that's currently locked by a
 /// running process, so a copy can be retried. On Windows this is backed by the
@@ -201,11 +202,10 @@ where
         super::dirs::create_dir_all_recorded(parent, manifest)?;
     }
 
-    if dest.exists() && entry.overwrite_readonly {
-        clear_readonly(dest);
-    }
-
-    let backup = if dest.exists() {
+    // What this install wrote there earlier is not what a failed one puts
+    // back, and its backup would take the place of the one that is.
+    let key = || path_key(dest, None, cfg!(windows));
+    let backup = if dest.exists() && !manifest.written_files.contains(&key()) {
         let backup_path = make_backup_path(dest);
         fs::copy(dest, &backup_path).map_err(|e| InstallerError::FileOp {
             path: dest.to_path_buf(),
@@ -215,6 +215,11 @@ where
     } else {
         None
     };
+
+    // After the backup, which stays read-only.
+    if dest.exists() && entry.overwrite_readonly {
+        clear_readonly(dest);
+    }
 
     callbacks.on_log(
         LogLevel::Info,
@@ -229,7 +234,13 @@ where
     // the holders via the platform unlocker), then fall back to a
     // replace-on-restart if it's still locked. A deferred file isn't present
     // yet, so its post-copy steps (attributes/hash/touch) are skipped.
-    let outcome = match copy_or_defer(source, dest, unlocker, callbacks) {
+    let staged_before = |staged: &Path| {
+        manifest
+            .replaced_at_restart
+            .iter()
+            .any(|r| r.staged == staged)
+    };
+    let outcome = match copy_or_defer(source, dest, unlocker, &staged_before, callbacks) {
         Ok(outcome) => outcome,
         Err(e) => {
             // Nothing is recorded yet, so rollback would neither put the old
@@ -239,14 +250,19 @@ where
             return Err(e);
         }
     };
-    if let CopyOutcome::DeferredToReboot(staged) = outcome {
+    if let CopyOutcome::DeferredToReboot { staged, earlier } = outcome {
         manifest.reboot_needed = true;
-        manifest
-            .replaced_at_restart
-            .push((staged, normalize_path(dest)));
+        manifest.replaced_at_restart.push(ReplacedAtRestart {
+            staged,
+            dest: normalize_path(dest),
+            earlier,
+        });
+        if let Some(backup) = backup {
+            let _ = fs::remove_file(backup);
+        }
         manifest.record(CoreAction::FileCopied {
             dest: normalize_path(dest),
-            backup,
+            backup: None,
             preserve_on_uninstall: entry.preserve_on_uninstall,
             uninst_remove_readonly: entry.uninst_remove_readonly,
             uninst_restart_delete: entry.uninst_restart_delete,
@@ -256,13 +272,14 @@ where
     }
 
     // Before anything below can fail, so that rollback undoes the copy.
+    manifest.written_files.insert(key());
     manifest.record(CoreAction::FileCopied {
         dest: normalize_path(dest),
         backup,
         preserve_on_uninstall: entry.preserve_on_uninstall,
         uninst_remove_readonly: entry.uninst_remove_readonly,
         uninst_restart_delete: entry.uninst_restart_delete,
-        restart_replace: entry.restart_replace,
+        restart_replace: false,
     });
 
     #[cfg(windows)]
@@ -323,22 +340,28 @@ fn put_back(dest: &Path, backup: Option<&Path>) {
 enum CopyOutcome {
     /// The file was copied into place.
     Done,
-    /// The file is locked and this staged copy replaces it at the next
-    /// restart. Only produced on Windows (the only platform with locked-file
+    /// The file is locked and stays as it is until the next restart, when
+    /// `staged` replaces it. `earlier` is the copy an earlier install had
+    /// there. Only produced on Windows (the only platform with locked-file
     /// semantics).
     #[cfg_attr(not(windows), allow(dead_code))]
-    DeferredToReboot(PathBuf),
+    DeferredToReboot {
+        staged: PathBuf,
+        earlier: Option<PathBuf>,
+    },
 }
 
 /// Copy `source` over `dest`. If the copy fails because `dest` is held open by
 /// a running process (Windows only), ask `unlocker` to free it and retry; if
 /// it's still locked, stage a replace-on-restart and report
 /// [`CopyOutcome::DeferredToReboot`]. An unlocker that may not free it fails
-/// the copy instead.
+/// the copy instead. `staged_before` says whether this install staged a copy
+/// at a path already.
 fn copy_or_defer(
     source: &Path,
     dest: &Path,
     unlocker: Option<&dyn FileUnlocker>,
+    staged_before: &dyn Fn(&Path) -> bool,
     callbacks: &dyn InstallerCallbacks,
 ) -> InstallerResult<CopyOutcome> {
     let err = match fs::copy(source, dest) {
@@ -353,7 +376,23 @@ fn copy_or_defer(
                 return Ok(CopyOutcome::Done);
             }
         }
-        let staged = schedule_replace_on_reboot(source, dest)?;
+        let staged = staged_path(dest);
+        let earlier = if staged.exists() && !staged_before(&staged) {
+            let backup = make_backup_path(&staged);
+            fs::rename(&staged, &backup).map_err(|e| InstallerError::FileOp {
+                path: staged.clone(),
+                source: e,
+            })?;
+            Some(backup)
+        } else {
+            None
+        };
+        if let Err(e) = schedule_replace_on_reboot(source, &staged, dest) {
+            if let Some(earlier) = earlier {
+                let _ = fs::rename(earlier, &staged);
+            }
+            return Err(e);
+        }
         callbacks.on_log(
             LogLevel::Warn,
             &format!(
@@ -361,10 +400,10 @@ fn copy_or_defer(
                 normalize_path(dest).display()
             ),
         );
-        return Ok(CopyOutcome::DeferredToReboot(staged));
+        return Ok(CopyOutcome::DeferredToReboot { staged, earlier });
     }
 
-    let _ = (unlocker, callbacks);
+    let _ = (unlocker, staged_before, callbacks);
     Err(InstallerError::FileOp {
         path: dest.to_path_buf(),
         source: err,
@@ -380,11 +419,11 @@ fn is_sharing_error(e: &std::io::Error) -> bool {
     matches!(e.raw_os_error(), Some(32) | Some(33))
 }
 
-/// Stage `source` next to `dest` (same volume, so it survives the reboot) and
-/// queue an atomic replace for the next restart via `MoveFileEx`. Returns the
-/// staged copy.
+/// Stage `source` at `staged`, next to `dest` (same volume, so it survives
+/// the reboot), and queue an atomic replace for the next restart via
+/// `MoveFileEx`.
 #[cfg(windows)]
-fn schedule_replace_on_reboot(source: &Path, dest: &Path) -> InstallerResult<PathBuf> {
+fn schedule_replace_on_reboot(source: &Path, staged: &Path, dest: &Path) -> InstallerResult<()> {
     use std::ffi::OsStr;
     use std::os::windows::ffi::OsStrExt;
 
@@ -392,9 +431,8 @@ fn schedule_replace_on_reboot(source: &Path, dest: &Path) -> InstallerResult<Pat
         MOVEFILE_DELAY_UNTIL_REBOOT, MOVEFILE_REPLACE_EXISTING, MoveFileExW,
     };
 
-    let staged = staged_path(dest);
-    fs::copy(source, &staged).map_err(|e| InstallerError::FileOp {
-        path: staged.clone(),
+    fs::copy(source, staged).map_err(|e| InstallerError::FileOp {
+        path: staged.to_path_buf(),
         source: e,
     })?;
 
@@ -404,7 +442,7 @@ fn schedule_replace_on_reboot(source: &Path, dest: &Path) -> InstallerResult<Pat
             .chain(std::iter::once(0))
             .collect()
     };
-    let from = wide(&staged);
+    let from = wide(staged);
     let to = wide(dest);
     let ok = unsafe {
         MoveFileExW(
@@ -415,13 +453,13 @@ fn schedule_replace_on_reboot(source: &Path, dest: &Path) -> InstallerResult<Pat
     };
     if ok == 0 {
         let err = std::io::Error::last_os_error();
-        let _ = fs::remove_file(&staged);
+        let _ = fs::remove_file(staged);
         return Err(InstallerError::Other(format!(
             "could not schedule replace-on-restart for {}: {err}",
             dest.display()
         )));
     }
-    Ok(staged)
+    Ok(())
 }
 
 /// A sibling path for staging the pending replacement: `<dir>/.<name>.outto-pending`.
@@ -674,6 +712,62 @@ mod tests {
         fs::write(dir.join("a.txt"), "old").unwrap();
         assert!(install(&entry, &source, &dir).is_err());
         assert_eq!(files_in(&dir), [("a.txt".into(), "old".into())]);
+    }
+
+    /// As a pattern and an entry for one of the files it matches do.
+    #[test]
+    fn a_file_written_twice_is_rolled_back_to_the_old_one() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (source, dir) = (tmp.path().join("source"), tmp.path().join("app"));
+        fs::create_dir_all(source.join("special")).unwrap();
+        fs::create_dir(&dir).unwrap();
+        fs::write(source.join("a.txt"), "new").unwrap();
+        fs::write(source.join("special").join("a.txt"), "special").unwrap();
+        fs::write(dir.join("a.txt"), "old").unwrap();
+
+        let mut resolver = VariableResolver::new().with_windows_paths(cfg!(windows));
+        resolver.set_variable("app", dir.to_string_lossy());
+        let mut manifest = InstallManifest::<CoreAction>::new("t.t", "T", "1.0.0", &dir, vec![]);
+        let callbacks = crate::callbacks::NoOpCallbacks;
+        for from in ["*.txt", "special/a.txt"] {
+            let entry = entry(&format!(
+                r##"source = "{from}"
+                    dest = "#{{app}}"
+                    overwrite = "always""##,
+            ));
+            install_files(&entry, &source, &resolver, &mut manifest, &callbacks, None).unwrap();
+        }
+        assert_eq!(fs::read_to_string(dir.join("a.txt")).unwrap(), "special");
+        crate::manifest::rollback_actions(&manifest.actions, &callbacks, true).unwrap();
+        assert_eq!(files_in(&dir), [("a.txt".into(), "old".into())]);
+    }
+
+    #[test]
+    fn a_read_only_file_is_read_only_again_after_a_rollback() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (source, dir) = (tmp.path().join("source"), tmp.path().join("app"));
+        fs::create_dir(&source).unwrap();
+        fs::create_dir(&dir).unwrap();
+        fs::write(source.join("a.txt"), "new").unwrap();
+        let old = dir.join("a.txt");
+        fs::write(&old, "old").unwrap();
+        let read_only = |yes| {
+            let mut permissions = fs::metadata(&old).unwrap().permissions();
+            permissions.set_readonly(yes);
+            fs::set_permissions(&old, permissions).unwrap();
+        };
+        read_only(true);
+        let entry = entry(
+            r##"source = "a.txt"
+                dest = "#{app}"
+                overwrite = "always"
+                overwrite_readonly = true
+                hash = "00""##,
+        );
+        assert!(install(&entry, &source, &dir).is_err());
+        assert_eq!(files_in(&dir), [("a.txt".into(), "old".into())]);
+        assert!(fs::metadata(&old).unwrap().permissions().readonly());
+        read_only(false);
     }
 
     /// A copy that stops halfway, as on a full disk, has already emptied the

@@ -7,6 +7,32 @@ use outto_core::error::{InstallerError, InstallerResult};
 use outto_core::manifest::InstallManifest;
 use outto_core::system_program::windows_dir;
 
+/// Before anything is registered: have a failed install register again what
+/// `old`, the install being replaced, registered. Undoing the new
+/// registration takes away the classes both have, wherever the old files are.
+/// Goes first in `manifest`, to be undone once the old files are back.
+pub fn keep_registrations(old: &InstallManifest<Action>, manifest: &mut InstallManifest<Action>) {
+    let registered = old.actions.iter().filter_map(|action| match action {
+        Action::ComRegistered { file, host, .. } => Some(Action::ComReplaced {
+            file: file.clone(),
+            host: host.clone(),
+        }),
+        _ => None,
+    });
+    // The last one is undone first.
+    let mut registered: Vec<Action> = registered.collect();
+    registered.reverse();
+    manifest.actions.splice(0..0, registered);
+}
+
+/// Register `file`, which was registered before a failed install.
+pub fn register_again(file: &Path, host: &ComHost) -> InstallerResult<()> {
+    if !file.exists() {
+        return Ok(());
+    }
+    run_regsvr32(&regsvr32(host)?, &[], file)
+}
+
 /// Register `entry` with the `regsvr32.exe` of its host. A failure fails the
 /// install, which unregisters whatever earlier entries registered.
 pub fn register_com(

@@ -36,12 +36,16 @@ use crate::detect;
 /// end. With `close_apps` off, a file the holders keep fails the install
 /// instead. The session is always torn down, whether the install succeeds or
 /// fails.
+///
+/// `replaces` is the receipt of the install this one goes over, if any.
+#[allow(clippy::too_many_arguments)]
 pub fn execute_install(
     config: &Config,
     source_dir: &Path,
     selected_components: &Option<HashSet<String>>,
     resolver: &VariableResolver,
     manifest: &mut InstallManifest<Action>,
+    replaces: Option<&InstallManifest<Action>>,
     callbacks: &dyn InstallerCallbacks,
     close_apps: bool,
 ) -> InstallerResult<()> {
@@ -58,6 +62,7 @@ pub fn execute_install(
         selected_components,
         resolver,
         manifest,
+        replaces,
         callbacks,
         unlocker,
     );
@@ -76,6 +81,7 @@ fn execute_install_inner(
     selected_components: &Option<HashSet<String>>,
     resolver: &VariableResolver,
     manifest: &mut InstallManifest<Action>,
+    replaces: Option<&InstallManifest<Action>>,
     callbacks: &dyn InstallerCallbacks,
     unlocker: Option<&dyn FileUnlocker>,
 ) -> InstallerResult<()> {
@@ -105,6 +111,7 @@ fn execute_install_inner(
         }
         core_dirs::create_directory(dir, resolver, manifest, callbacks)?;
         let path = resolver.resolve_path(&dir.path)?;
+        dirs::apply_attributes(dir, &path, manifest)?;
         dirs::apply_permissions(dir, &path, manifest, callbacks)?;
         callbacks.on_progress("directories", (i + 1) as u64, total_dirs as u64);
     }
@@ -173,12 +180,18 @@ fn execute_install_inner(
     }
 
     let total_com = config.com.len();
+    let mut registered = false;
     for (i, com_entry) in config.com.iter().enumerate() {
         if !should_include(com_entry.component.as_deref(), selected_components) {
             continue;
         }
         if !arch_matches_entry(com_entry.arch.as_ref()) {
             continue;
+        }
+        if let Some(old) = replaces
+            && !std::mem::replace(&mut registered, true)
+        {
+            com::keep_registrations(old, manifest);
         }
         com::register_com(com_entry, resolver, manifest, callbacks)?;
         callbacks.on_progress("com", (i + 1) as u64, total_com as u64);

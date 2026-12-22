@@ -1,8 +1,29 @@
+use crate::actions::registry;
 use crate::manifest::Action;
 use outto_core::callbacks::{InstallerCallbacks, LogLevel};
 use outto_core::config::{AssociationEntry, VariableResolver};
 use outto_core::error::{InstallerError, InstallerResult};
 use outto_core::manifest::InstallManifest;
+
+/// A key that an association writes the default value of, as it was.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PreviousKey {
+    key: String,
+    existed: bool,
+    default: Option<registry::Value>,
+}
+
+/// The keys of an association, with every key after the ones in it.
+fn keys(extension: &str, prog_id: &str) -> [String; 6] {
+    [
+        extension.to_string(),
+        format!("{prog_id}\\shell\\open\\command"),
+        format!("{prog_id}\\shell\\open"),
+        format!("{prog_id}\\shell"),
+        format!("{prog_id}\\DefaultIcon"),
+        prog_id.to_string(),
+    ]
+}
 
 pub fn create_association(
     entry: &AssociationEntry,
@@ -25,6 +46,24 @@ pub fn create_association(
         ),
     );
 
+    // Before anything is written, so that a failed install puts back the
+    // association it was to replace.
+    let previous = keys(&entry.extension, &entry.prog_id)
+        .into_iter()
+        .map(|key| {
+            Ok(PreviousKey {
+                existed: registry::key_exists("HKCR", &key)?,
+                default: registry::read_value("HKCR", &key, "")?,
+                key,
+            })
+        })
+        .collect::<InstallerResult<_>>()?;
+    manifest.record(Action::AssociationCreated {
+        extension: entry.extension.clone(),
+        prog_id: entry.prog_id.clone(),
+        previous,
+    });
+
     register_association_windows(
         &entry.extension,
         &entry.prog_id,
@@ -34,12 +73,23 @@ pub fn create_association(
     )?;
     notify_shell_change();
 
-    manifest.record(Action::AssociationCreated {
-        extension: entry.extension.clone(),
-        prog_id: entry.prog_id.clone(),
-    });
-
     Ok(())
+}
+
+/// Undo [`create_association`] for a failed install: every key gets back its
+/// default value, and the ones it created go.
+pub fn restore_association(previous: &[PreviousKey]) -> InstallerResult<()> {
+    let mut result = Ok(());
+    for key in previous {
+        let restored = if key.existed {
+            registry::restore_value("HKCR", &key.key, "", key.default.as_ref())
+        } else {
+            registry::delete_key("HKCR", &key.key)
+        };
+        result = result.and(restored);
+    }
+    notify_shell_change();
+    result
 }
 
 fn to_wide(s: &str) -> Vec<u16> {
@@ -142,19 +192,8 @@ fn notify_shell_change() {
 pub fn remove_association(extension: &str, prog_id: &str) -> InstallerResult<()> {
     use windows_sys::Win32::System::Registry::*;
 
-    let ext_wide = to_wide(extension);
-    unsafe {
-        RegDeleteKeyW(HKEY_CLASSES_ROOT, ext_wide.as_ptr());
-    }
-
-    for subkey in &[
-        format!("{prog_id}\\shell\\open\\command"),
-        format!("{prog_id}\\shell\\open"),
-        format!("{prog_id}\\shell"),
-        format!("{prog_id}\\DefaultIcon"),
-        prog_id.to_string(),
-    ] {
-        let key_wide = to_wide(subkey);
+    for subkey in keys(extension, prog_id) {
+        let key_wide = to_wide(&subkey);
         unsafe {
             RegDeleteKeyW(HKEY_CLASSES_ROOT, key_wide.as_ptr());
         }

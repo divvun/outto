@@ -20,8 +20,12 @@ use outto_core::manifest::rollback::{
     RollbackAction, rollback_directory_created, rollback_file_copied,
 };
 
-use crate::actions::{associations, com, environment, fonts, registry, services};
+use crate::actions::{associations, com, dirs, environment, fonts, registry, services};
+use crate::previous_file::{self, PreviousFile};
 
+/// A `previous` field is what an install replaced, for a failed one to put
+/// back. Nothing uses it once an install has succeeded, so it is not in the
+/// receipt.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "type")]
 pub enum Action {
@@ -53,11 +57,14 @@ pub enum Action {
         root: String,
         key: String,
         value_name: String,
-        previous_data: Option<String>,
+        #[serde(skip)]
+        previous: Option<registry::Value>,
         on_uninstall: UninstallBehavior,
     },
     ShortcutCreated {
         path: PathBuf,
+        #[serde(skip)]
+        previous: Option<PreviousFile>,
     },
     EnvironmentVariableSet {
         name: String,
@@ -65,6 +72,8 @@ pub enum Action {
         action: String,
         value: String,
         previous_value: Option<String>,
+        #[serde(skip)]
+        previous: Option<registry::Value>,
     },
     ServiceInstalled {
         name: String,
@@ -86,6 +95,8 @@ pub enum Action {
     AssociationCreated {
         extension: String,
         prog_id: String,
+        #[serde(skip)]
+        previous: Vec<associations::PreviousKey>,
     },
     ComRegistered {
         file: PathBuf,
@@ -94,14 +105,31 @@ pub enum Action {
         #[serde(default)]
         host: ComHost,
     },
+    /// The install being replaced registered `file`. Only while installing.
+    ComReplaced {
+        file: PathBuf,
+        host: ComHost,
+    },
     FontInstalled {
         file: PathBuf,
         font_name: String,
+        #[serde(skip)]
+        previous: Option<PreviousFile>,
+        #[serde(skip)]
+        previous_value: Option<registry::Value>,
     },
     PermissionsSet {
         path: PathBuf,
         identity: String,
         access: String,
+        /// As SDDL.
+        #[serde(skip)]
+        previous: Option<String>,
+    },
+    /// A directory was given attributes. Only while installing.
+    AttributesSet {
+        path: PathBuf,
+        previous: u32,
     },
 }
 
@@ -144,10 +172,23 @@ impl RollbackAction for Action {
                 preserve_on_uninstall,
                 uninst_remove_readonly,
                 uninst_restart_delete,
-                restart_replace: _,
+                restart_replace,
             } => {
                 if !restore_backups && *preserve_on_uninstall {
                     return Ok(());
+                }
+                // What the next restart does is not undone here, see
+                // `pending_renames::undo_replacements`.
+                if restore_backups && *restart_replace {
+                    return Ok(());
+                }
+                if restore_backups && let Some(backup) = backup {
+                    // Over the new file, so that it keeps the permissions the
+                    // old one had, unless it is in use.
+                    if std::fs::copy(backup, dest).is_ok() {
+                        let _ = std::fs::remove_file(backup);
+                        return Ok(());
+                    }
                 }
 
                 if !restore_backups && *uninst_remove_readonly {
@@ -196,8 +237,22 @@ impl RollbackAction for Action {
                 Ok(())
             }
             Action::DirectoryCreated { path } => rollback_directory_created(path),
-            Action::CommandExecuted { .. } | Action::PermissionsSet { .. } => Ok(()),
-            Action::ShortcutCreated { path } => {
+            Action::CommandExecuted { .. } => Ok(()),
+            Action::PermissionsSet { path, previous, .. } => match previous {
+                Some(previous) if restore_backups => dirs::restore_permissions(path, previous),
+                _ => Ok(()),
+            },
+            Action::AttributesSet { path, previous } => {
+                if restore_backups {
+                    dirs::restore_attributes(path, *previous)
+                } else {
+                    Ok(())
+                }
+            }
+            Action::ShortcutCreated { path, previous } => {
+                if restore_backups {
+                    return previous_file::restore(path, previous.as_ref(), callbacks);
+                }
                 if path.exists() {
                     std::fs::remove_file(path).map_err(|e| InstallerError::FileOp {
                         path: path.clone(),
@@ -228,22 +283,16 @@ impl RollbackAction for Action {
                 root,
                 key,
                 value_name,
-                previous_data,
+                previous,
                 on_uninstall,
             } => {
-                if !restore_backups && *on_uninstall == UninstallBehavior::Nothing {
-                    return Ok(());
-                }
                 if restore_backups {
-                    if let Some(prev) = previous_data {
-                        registry::set_string_value(root, key, value_name, prev)?;
-                    } else {
-                        registry::delete_value(root, key, value_name)?;
-                    }
+                    registry::restore_value(root, key, value_name, previous.as_ref())
+                } else if *on_uninstall == UninstallBehavior::Nothing {
+                    Ok(())
                 } else {
-                    registry::delete_value(root, key, value_name)?;
+                    registry::delete_value(root, key, value_name)
                 }
-                Ok(())
             }
             Action::EnvironmentVariableSet {
                 name,
@@ -251,8 +300,19 @@ impl RollbackAction for Action {
                 action,
                 value,
                 previous_value,
+                previous,
             } => {
-                environment::rollback_env_var(name, scope, action, value, previous_value.as_deref())
+                if restore_backups {
+                    environment::restore_env_var(name, scope, action, value, previous.as_ref())
+                } else {
+                    environment::rollback_env_var(
+                        name,
+                        scope,
+                        action,
+                        value,
+                        previous_value.as_deref(),
+                    )
+                }
             }
             Action::ServiceInstalled { name } => {
                 let _ = services::stop_service(name);
@@ -281,11 +341,43 @@ impl RollbackAction for Action {
                 let _ = services::stop_service(name);
                 Ok(())
             }
-            Action::AssociationCreated { extension, prog_id } => {
-                associations::remove_association(extension, prog_id)
+            Action::AssociationCreated {
+                extension,
+                prog_id,
+                previous,
+            } => {
+                if restore_backups {
+                    associations::restore_association(previous)
+                } else {
+                    associations::remove_association(extension, prog_id)
+                }
             }
             Action::ComRegistered { file, action, host } => com::unregister(file, action, host),
-            Action::FontInstalled { file, font_name } => fonts::uninstall_font(file, font_name),
+            Action::ComReplaced { file, host } => {
+                if restore_backups {
+                    com::register_again(file, host)
+                } else {
+                    Ok(())
+                }
+            }
+            Action::FontInstalled {
+                file,
+                font_name,
+                previous,
+                previous_value,
+            } => {
+                if restore_backups {
+                    fonts::restore_font(
+                        file,
+                        font_name,
+                        previous.as_ref(),
+                        previous_value.as_ref(),
+                        callbacks,
+                    )
+                } else {
+                    fonts::uninstall_font(file, font_name)
+                }
+            }
         }
     }
 }
