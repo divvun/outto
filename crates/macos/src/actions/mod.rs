@@ -239,7 +239,7 @@ fn apply_posix_mode_and_owner(
         return Ok(());
     }
     if let Some(ref mode) = entry.permissions {
-        let status = Command::new("chmod")
+        let status = Command::new("/bin/chmod")
             .arg(mode)
             .arg(path)
             .status()
@@ -252,7 +252,7 @@ fn apply_posix_mode_and_owner(
         }
     }
     if let Some(ref owner) = entry.owner {
-        let status = Command::new("chown")
+        let status = Command::new("/usr/sbin/chown")
             .arg(owner)
             .arg(path)
             .status()
@@ -461,7 +461,7 @@ fn ensure_semver(v: &str) -> String {
 }
 
 fn current_macos_version() -> InstallerResult<String> {
-    let out = Command::new("sw_vers")
+    let out = Command::new("/usr/bin/sw_vers")
         .arg("-productVersion")
         .output()
         .map_err(|e| InstallerError::Other(format!("sw_vers failed to launch: {e}")))?;

@@ -18,18 +18,18 @@ fn build_command(sign_command: &str, file: &Path) -> String {
     }
 }
 
-fn run_shell(command: &str) -> Command {
+fn run_shell(command: &str) -> std::io::Result<Command> {
     #[cfg(windows)]
     {
-        let mut c = Command::new("cmd");
+        let mut c = Command::new(crate::system_program::system_program("cmd.exe")?);
         c.args(["/C", command]);
-        c
+        Ok(c)
     }
     #[cfg(not(windows))]
     {
-        let mut c = Command::new("sh");
+        let mut c = Command::new("/bin/sh");
         c.args(["-c", command]);
-        c
+        Ok(c)
     }
 }
 
@@ -55,13 +55,12 @@ pub fn sign_file(
     let mut last_error = None;
 
     for attempt in 1..=MAX_RETRIES {
-        let output =
-            run_shell(&full_command)
-                .output()
-                .map_err(|e| InstallerError::CommandExec {
-                    command: full_command.clone(),
-                    message: format!("failed to execute sign command: {e}"),
-                })?;
+        let output = run_shell(&full_command)
+            .and_then(|mut shell| shell.output())
+            .map_err(|e| InstallerError::CommandExec {
+                command: full_command.clone(),
+                message: format!("failed to execute sign command: {e}"),
+            })?;
 
         if output.status.success() {
             callbacks.on_log(

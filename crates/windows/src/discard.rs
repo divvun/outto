@@ -136,8 +136,8 @@ pub fn remove_dir_or_schedule(dir: &Path, callbacks: &dyn InstallerCallbacks) ->
 /// the file's volume takes it.
 fn trash_dirs() -> Vec<PathBuf> {
     let mut dirs = Vec::new();
-    if let Some(root) = std::env::var_os("SystemRoot") {
-        dirs.push(PathBuf::from(root).join("Temp"));
+    if let Ok(windows) = outto_core::system_program::windows_dir() {
+        dirs.push(windows.join("Temp"));
     }
     dirs.push(std::env::temp_dir());
     dirs

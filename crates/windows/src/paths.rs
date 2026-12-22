@@ -5,15 +5,16 @@
 //! `#{desktop}` and `#{startup}`, and all users' `#{commonstartmenu}`,
 //! `#{commondesktop}` and `#{commonstartup}`.
 
-use std::path::PathBuf;
-
 use windows_sys::Win32::UI::Shell::{
-    FOLDERID_CommonPrograms, FOLDERID_CommonStartup, FOLDERID_Desktop, FOLDERID_Programs,
-    FOLDERID_PublicDesktop, FOLDERID_Startup, KF_FLAG_DONT_VERIFY, SHGetKnownFolderPath,
+    FOLDERID_CommonPrograms, FOLDERID_CommonStartup, FOLDERID_Desktop, FOLDERID_LocalAppData,
+    FOLDERID_ProgramData, FOLDERID_ProgramFiles, FOLDERID_ProgramFilesX86, FOLDERID_Programs,
+    FOLDERID_PublicDesktop, FOLDERID_RoamingAppData, FOLDERID_Startup, KF_FLAG_DONT_VERIFY,
+    SHGetKnownFolderPath,
 };
 use windows_sys::core::GUID;
 
 use outto_core::config::VariableResolver;
+use outto_core::system_program::windows_dir;
 
 /// The shell folders shortcuts go in, as Windows reports them, so that a
 /// redirected or moved folder (a desktop in OneDrive) is where it really is.
@@ -29,42 +30,32 @@ pub(crate) const SHELL_FOLDERS: [(&str, GUID); 6] = [
     ("commonstartup", FOLDERID_CommonStartup),
 ];
 
+/// The other folders, asked of Windows too: `%ProgramFiles%` and the rest are
+/// in the environment, which the user can change without being asked anything,
+/// and what an elevated installer copies and runs there must not depend on it.
+const FOLDERS: [(&str, GUID); 5] = [
+    ("pf", FOLDERID_ProgramFiles),
+    ("pf32", FOLDERID_ProgramFilesX86),
+    ("userappdata", FOLDERID_RoamingAppData),
+    ("localappdata", FOLDERID_LocalAppData),
+    ("commonappdata", FOLDERID_ProgramData),
+];
+
 /// Populate Windows shell-folder variables onto the given resolver.
 ///
 /// Call this after `VariableResolver::new()` to get all the Windows-specific
 /// variables that the existing `outto.toml` schema uses.
 pub fn with_windows_env(mut resolver: VariableResolver) -> VariableResolver {
-    fn env(name: &str) -> Option<String> {
-        std::env::var(name).ok()
+    if let Ok(windows) = windows_dir() {
+        resolver.set_variable("win", windows.to_string_lossy());
+        resolver.set_variable("sys", windows.join("System32").to_string_lossy());
     }
-
-    if let Some(pf) = env("ProgramFiles") {
-        resolver.set_variable("pf", pf);
-    }
-    if let Some(pf86) = env("ProgramFiles(x86)") {
-        resolver.set_variable("pf32", pf86);
-    }
-
-    if let Some(sys) = env("SystemRoot") {
-        let sys_path = PathBuf::from(&sys);
-        resolver.set_variable("win", sys.clone());
-        resolver.set_variable("sys", sys_path.join("System32").to_string_lossy());
-    }
-
-    if let Some(appdata) = env("APPDATA") {
-        resolver.set_variable("userappdata", appdata);
-    }
-    if let Some(localappdata) = env("LOCALAPPDATA") {
-        resolver.set_variable("localappdata", localappdata);
-    }
-    if let Some(programdata) = env("ProgramData") {
-        resolver.set_variable("commonappdata", programdata);
-    }
-    if let Some(temp) = env("TEMP") {
+    // The user's own, and theirs to choose.
+    if let Ok(temp) = std::env::var("TEMP") {
         resolver.set_variable("tmp", temp);
     }
 
-    for (name, id) in &SHELL_FOLDERS {
+    for (name, id) in SHELL_FOLDERS.iter().chain(&FOLDERS) {
         if let Some(path) = known_folder(id) {
             resolver.set_variable(*name, path);
         }

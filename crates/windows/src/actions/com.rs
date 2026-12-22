@@ -5,6 +5,7 @@ use outto_core::callbacks::{InstallerCallbacks, LogLevel};
 use outto_core::config::{ComAction, ComEntry, ComHost, VariableResolver};
 use outto_core::error::{InstallerError, InstallerResult};
 use outto_core::manifest::InstallManifest;
+use outto_core::system_program::windows_dir;
 
 /// Register `entry` with the `regsvr32.exe` of its host. A failure fails the
 /// install, which unregisters whatever earlier entries registered.
@@ -48,24 +49,20 @@ pub fn unregister(file: &Path, action: &str, host: &ComHost) -> InstallerResult<
     }
 }
 
-/// The `regsvr32.exe` of `host`, by its full path rather than through
-/// `PATH`, which an elevated installer must not trust.
+/// The `regsvr32.exe` of `host`.
 pub fn regsvr32(host: &ComHost) -> InstallerResult<PathBuf> {
-    let root = std::env::var_os("SystemRoot")
-        .map(PathBuf::from)
-        .ok_or_else(|| InstallerError::Other("SystemRoot is not set".into()))?;
     let dir = match host {
         ComHost::X86 if crate::elevation::get_system_architecture() != "x86" => "SysWOW64",
         ComHost::X86 | ComHost::Native => "System32",
     };
-    Ok(root.join(dir).join("regsvr32.exe"))
+    Ok(windows_dir()?.join(dir).join("regsvr32.exe"))
 }
 
 fn run_regsvr32(regsvr32: &Path, args: &[&str], file: &Path) -> InstallerResult<()> {
     use std::os::windows::process::CommandExt;
     use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 
-    let status = std::process::Command::new(regsvr32)
+    let status = outto_core::system_program::command(regsvr32)?
         .arg("/s")
         .args(args)
         .arg(file)

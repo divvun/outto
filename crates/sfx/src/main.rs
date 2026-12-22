@@ -47,6 +47,8 @@ mod imp {
     }
 
     pub fn main() {
+        // SAFETY: there is no other thread yet.
+        unsafe { outto_windows::startup::harden() };
         unsafe {
             windows_sys::Win32::System::Console::AttachConsole(
                 windows_sys::Win32::System::Console::ATTACH_PARENT_PROCESS,

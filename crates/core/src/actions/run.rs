@@ -246,9 +246,14 @@ fn run_program(cmd: &UninstallHook, callbacks: &dyn InstallerCallbacks) -> Insta
 #[cfg(windows)]
 fn run_as_original_user(cmd: &UninstallHook) -> InstallerResult<Ran> {
     use super::original_user::{self, Outcome};
+    let program =
+        crate::system_program::resolve(&cmd.command).map_err(|e| InstallerError::CommandExec {
+            command: cmd.command.clone(),
+            message: e.to_string(),
+        })?;
     Ok(
         match original_user::run(
-            &cmd.command,
+            &program.to_string_lossy(),
             &cmd.arguments,
             cmd.working_dir.as_deref(),
             &cmd.show,
@@ -271,8 +276,23 @@ fn run_as_original_user(_cmd: &UninstallHook) -> InstallerResult<Ran> {
     ))
 }
 
+/// The command that starts `name`, as a manifest gives it. On Windows that is
+/// a full path, or a program of Windows' own ([`crate::system_program`]).
+#[cfg(windows)]
+pub(super) fn program(name: &str) -> std::io::Result<Command> {
+    crate::system_program::command(crate::system_program::resolve(name)?)
+}
+
+#[cfg(not(windows))]
+pub(super) fn program(name: &str) -> std::io::Result<Command> {
+    Ok(Command::new(name))
+}
+
 fn run_as_current_user(cmd: &UninstallHook) -> InstallerResult<Ran> {
-    let mut command = Command::new(&cmd.command);
+    let mut command = program(&cmd.command).map_err(|e| InstallerError::CommandExec {
+        command: cmd.command.clone(),
+        message: e.to_string(),
+    })?;
     command.args(&cmd.arguments);
     if let Some(ref wd) = cmd.working_dir {
         command.current_dir(wd);

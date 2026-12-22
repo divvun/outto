@@ -73,13 +73,14 @@ fn shell_command(cmd: &str) -> std::io::Result<Command> {
     {
         use std::os::windows::process::CommandExt;
         // CREATE_NO_WINDOW: a check runs silently, not in a console window.
-        let mut c = Command::new(crate::system_program::system_program("cmd.exe")?);
+        use crate::system_program::{command, system_program};
+        let mut c = command(system_program("cmd.exe")?)?;
         c.args(["/C", cmd]).creation_flags(0x08000000);
         Ok(c)
     }
     #[cfg(not(windows))]
     {
-        let mut c = Command::new("sh");
+        let mut c = Command::new("/bin/sh");
         c.args(["-c", cmd]);
         Ok(c)
     }
@@ -202,15 +203,17 @@ fn check_registry(
 }
 
 fn run_prerequisite_installer(installer: &str, arguments: Option<&str>) -> InstallerResult<()> {
-    let mut cmd = Command::new(installer);
-    if let Some(args) = arguments {
-        cmd.args(super::run::split_args(args));
-    }
-
-    let output = cmd.output().map_err(|e| InstallerError::CommandExec {
-        command: installer.to_string(),
-        message: format!("prerequisite installer failed: {e}"),
-    })?;
+    let output = super::run::program(installer)
+        .and_then(|mut cmd| {
+            if let Some(args) = arguments {
+                cmd.args(super::run::split_args(args));
+            }
+            cmd.output()
+        })
+        .map_err(|e| InstallerError::CommandExec {
+            command: installer.to_string(),
+            message: format!("prerequisite installer failed: {e}"),
+        })?;
 
     if !output.status.success() {
         return Err(InstallerError::CommandExec {

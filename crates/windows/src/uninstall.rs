@@ -231,7 +231,7 @@ pub fn uninstall_legacy_inno(
         &format!("Running Inno Setup uninstaller {}", exe.display()),
     );
 
-    let status = std::process::Command::new(exe)
+    let status = outto_core::system_program::command(exe)?
         .args(["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"])
         .creation_flags(CREATE_NO_WINDOW)
         .status()

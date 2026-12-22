@@ -2,6 +2,12 @@ fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=Cargo.toml");
     println!("cargo:rerun-if-env-changed=OUTTO_BUILD_VERSION");
+    if std::env::var("CARGO_CFG_TARGET_ENV").unwrap_or_default() == "msvc" {
+        // LOAD_LIBRARY_SEARCH_SYSTEM32 for the DLLs loaded before main, where
+        // outto_windows::startup sees to the rest: none from the folder an
+        // elevated installer was started in.
+        println!("cargo:rustc-link-arg-bins=/DEPENDENTLOADFLAG:0x800");
+    }
     if std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default() == "windows" {
         let mut res = tauri_winres::WindowsResource::new();
         // CI's full build version (outto-core's build script checks it); the

@@ -35,6 +35,11 @@ use bridge::SilentCallbacks;
 use cli::Mode;
 
 fn main() {
+    // SAFETY: there is no other thread yet.
+    #[cfg(windows)]
+    unsafe {
+        outto_windows::startup::harden()
+    };
     #[cfg(windows)]
     unsafe {
         windows_sys::Win32::System::Console::AttachConsole(

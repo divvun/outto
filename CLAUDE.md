@@ -33,7 +33,7 @@ cargo +nightly test -p outto-macos      # runs on macOS host; tests/bundles.rs i
 
 Release builds need nightly, `-Zbuild-std=std` and `-Zpanic-immediate-abort --config 'profile.release.panic="immediate-abort"'`; the release scripts pass all three. The manifest itself says `panic = "abort"` and uses no nightly Cargo feature, so stable Cargo can read it when another project, such as Pahkat, depends on an outto crate.
 
-- **Windows**: `./scripts/build-release.ps1` (PowerShell) → `target/release/outto-setup.exe`.
+- **Windows**: `./scripts/build-release.ps1` (PowerShell) → `target/release/outto-setup.exe`. `./scripts/check-windows-installer.ps1` tries real installers on a Windows machine. From macOS, the cross-built tests and installers also run under Wine (in a `WINEPREFIX` of their own), but for what it lacks: PowerShell, `icacls`, files in use.
 - **macOS**: `./scripts/build-release.sh` → `target/release/outto-setup.app`. `./scripts/check-macos-installer.sh <toolkit>` then checks real installers and uninstallers made with a universal build, on both architectures. Pass `--sign "codesign --sign 'Developer ID Application: XYZ (TEAMID)' --deep --options runtime #{file}"` to sign each layer, and `--notarize --keychain-profile <name>` to submit to Apple's notary service and staple.
 
 Windows binaries cross-build from macOS with cargo-xwin. The resource step (version info and the UAC manifest) needs MinGW's windres, from Homebrew's `mingw-w64`:
@@ -101,7 +101,7 @@ Added by `outto_macos::paths::with_macos_env()`:
 Any program of the user's can change what the user can: the installer in Downloads, `$TMPDIR` or `%TEMP%`, `$HOME`, the environment. An elevated process must not run, copy, or write through anything there.
 
 - **macOS** (`outto_macos::trust`): the installer notes the SHA-256 of its program and payload as it starts. The root job is `/bin/sh` with a fixed script, which copies both into a new root-only folder, checks them there and runs that copy, which unpacks its own payload. Only the choices made in the window are passed on, as arguments. The uninstaller runs from where it is, once `only_root_can_change` holds for it. Root reads receipts only in `/Library`, and writes to the progress file and the log only if they are files of the user who started it (`outto_core::handed_over`, `--started-by`).
-- **Windows**: every binary asks for elevation as it starts, so it is all one process; it unpacks into `outto_windows::private_dir`, which only Administrators can write to, and starts Windows' own programs by their full path (`outto_core::system_program`).
+- **Windows**: every binary asks for elevation as it starts, so it is all one process. `outto_windows::startup::harden`, first in each `main`, limits DLLs to System32 (those loaded before `main` are up to `/DEPENDENTLOADFLAG` in the `build.rs`) and replaces the environment but for what says who the user is, for the programs outto starts too. Folders come from Windows (`paths.rs`), not from `env::var`. outto unpacks into `outto_windows::private_dir`, which only Administrators can write to, and starts programs through `outto_core::system_program`: by a full path, or Windows' own, and in System32.
 
 `cargo +nightly run -p outto-macos --example elevate` tries the macOS half for real, password and all.
 

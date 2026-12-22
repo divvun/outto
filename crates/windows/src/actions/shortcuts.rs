@@ -8,7 +8,7 @@ use outto_core::callbacks::{InstallerCallbacks, LogLevel};
 use outto_core::config::{Privileges, ShortcutEntry, VariableResolver};
 use outto_core::error::{InstallerError, InstallerResult};
 use outto_core::manifest::InstallManifest;
-use outto_core::system_program::system_program;
+use outto_core::system_program::{self, system_program};
 
 /// Create `entry`'s shortcut in the folder of its location for its scope,
 /// all users' by default when the package has `privileges` = `admin`, and
@@ -124,8 +124,9 @@ fn create_shortcut_powershell(
     script.push_str(" $s.Save()");
 
     let output = system_program(r"WindowsPowerShell\v1.0\powershell.exe")
-        .and_then(|powershell| {
-            std::process::Command::new(powershell)
+        .and_then(system_program::command)
+        .and_then(|mut powershell| {
+            powershell
                 .args(["-NoProfile", "-NonInteractive", "-Command", &script])
                 .creation_flags(CREATE_NO_WINDOW)
                 .output()

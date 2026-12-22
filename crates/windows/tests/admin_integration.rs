@@ -656,7 +656,10 @@ fn test_admin_create_directory_with_permissions() {
         arch: None,
     };
 
+    // The two steps of an install.
     dirs::create_directory(&entry, &resolver, &mut manifest, &callbacks).unwrap();
+    outto_windows::actions::dirs::apply_permissions(&entry, &target, &mut manifest, &callbacks)
+        .unwrap();
 
     assert!(target.exists());
 

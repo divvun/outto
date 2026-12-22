@@ -558,7 +558,7 @@ fn receipt_base_for(scope: &str) -> PathBuf {
 /// with the Windows backend; the macOS config schema has no reboot policy, so
 /// in practice this is only reachable if a front-end calls it directly.
 pub fn reboot_system() -> InstallerResult<()> {
-    let status = std::process::Command::new("osascript")
+    let status = std::process::Command::new("/usr/bin/osascript")
         .arg("-e")
         .arg("tell application \"System Events\" to restart")
         .status()
@@ -733,7 +733,7 @@ overwrite = "always"
 
         let domain = format!("gui/{}", unsafe { libc::getuid() });
         let launchctl_print = |target: &str| {
-            Command::new("launchctl")
+            Command::new("/bin/launchctl")
                 .args(["print", target])
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
@@ -761,7 +761,7 @@ overwrite = "always"
         struct Bootout(String);
         impl Drop for Bootout {
             fn drop(&mut self) {
-                let _ = Command::new("launchctl")
+                let _ = Command::new("/bin/launchctl")
                     .args(["bootout", &self.0])
                     .stderr(Stdio::null())
                     .status();

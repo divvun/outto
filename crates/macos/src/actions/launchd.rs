@@ -240,7 +240,7 @@ fn bootstrap(
             plist_path.display()
         ),
     );
-    let status = Command::new("launchctl")
+    let status = Command::new("/bin/launchctl")
         .args(["bootstrap", target])
         .arg(plist_path)
         .status()
@@ -296,13 +296,13 @@ pub(crate) fn bootout(
 }
 
 fn bootout_command(target: &str, label: &str) -> Command {
-    let mut command = Command::new("launchctl");
+    let mut command = Command::new("/bin/launchctl");
     command.args(["bootout", &format!("{target}/{label}")]);
     command
 }
 
 fn is_loaded(target: &str, label: &str) -> bool {
-    Command::new("launchctl")
+    Command::new("/bin/launchctl")
         .args(["print", &format!("{target}/{label}")])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -456,7 +456,7 @@ mod tests {
     #[test]
     fn bootout_runs_launchctl_on_the_job() {
         let command = bootout_command("system", "no.divvun.pahkatd");
-        assert_eq!(command.get_program(), "launchctl");
+        assert_eq!(command.get_program(), "/bin/launchctl");
         assert_eq!(
             command.get_args().collect::<Vec<_>>(),
             ["bootout", "system/no.divvun.pahkatd"]

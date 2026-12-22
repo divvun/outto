@@ -57,8 +57,7 @@ fn to_wide(s: &str) -> Vec<u16> {
 }
 
 fn get_fonts_dir() -> InstallerResult<PathBuf> {
-    let windir = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".into());
-    Ok(PathBuf::from(windir).join("Fonts"))
+    Ok(outto_core::system_program::windows_dir()?.join("Fonts"))
 }
 
 fn register_font(font_path: &Path) -> InstallerResult<()> {

@@ -16,6 +16,11 @@ use outto_macos as platform;
 use outto_windows as platform;
 
 fn main() {
+    // SAFETY: there is no other thread yet.
+    #[cfg(windows)]
+    unsafe {
+        outto_windows::startup::harden()
+    };
     #[cfg(windows)]
     unsafe {
         windows_sys::Win32::System::Console::AttachConsole(

@@ -22,6 +22,7 @@ pub mod private_dir;
 pub mod restart_manager;
 pub mod retire;
 pub mod self_delete;
+pub mod startup;
 pub mod uninstall;
 
 use std::path::PathBuf;

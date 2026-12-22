@@ -141,6 +141,12 @@ wait = true
 
 When the installer or uninstaller runs with `/LOG`, `#{log_arg:NAME}` becomes the single argument `/LOG=<path>`, a log next to the current one with `.NAME` added before the extension: with `/LOG=C:\logs\install.log` the command above gets `/LOG=C:\logs\install.text-service.log`. Without `/LOG` it becomes no argument at all. It is expanded when the command runs, so a `before_uninstall` or `after_uninstall` command passes on the uninstaller's log. `NAME` is letters, digits, `-`, `_` and `.`; `#{log_arg:…}` can't be used anywhere else, or inside a longer argument.
 
+### Which program a command starts (Windows)
+
+`command` in `[[run]]` and `installer` in `[[prerequisites]]` are full paths, or the name of one of Windows' own programs, such as `cmd` or `powershell.exe`, which is then started from Windows' folder. Any other name, or a relative path, is an error: it would be looked for next to the installer, in the user's Downloads.
+
+Without a `working_dir`, a command runs in System32. An elevated installer gives it an environment the user has no say in but for who they are and where their folders are: the folders and `%PATH%` are the machine's, and variables only the user has set are gone.
+
 ### Required commands
 
 By default a `[[run]]` command's exit code is only logged. `required = true` makes its failure the operation's failure:
@@ -291,7 +297,6 @@ outto refuses a manifest with a section or key it does not know, for its platfor
 ## Known gaps
 
 - Fonts, on both systems, and on macOS a file or link target that a `[[symlinks]]` entry replaces, are written over with no backup, so a failed install does not bring the old one back.
-- On Windows, an elevated installer still loads DLLs that Windows does not list as its own from the folder it is in, such as Downloads, and takes `#{sys}`, `#{win}`, `#{pf}` and `#{commonappdata}` from the environment, which the user can change.
 - On Windows, a failure after the files are in place, while the manifest, the uninstaller or the Add/Remove Programs entry is written, is reported but not rolled back.
 - These keys are accepted, but nothing reads them yet:
   - both: `logging.*` (use `/LOG`), `upgrade.preserve`, `uninstall.remove_app_dir`, `uninstall.extra_dirs`, `uninstall.extra_files`, and `exclusive` in `[[components]]`. The install directory goes with the package once it is empty, whatever `remove_app_dir` says.
@@ -322,6 +327,8 @@ Admin-scoped integration tests must be run from an elevated shell:
 ```
 ./scripts/test-admin.ps1
 ```
+
+`scripts/check-windows-installer.ps1 -Toolkit <folder>` makes installers with a built outto and tries them on the machine it runs on, x64 or Arm64, and ends with the steps to do by hand.
 
 ## License
 
