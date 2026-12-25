@@ -85,15 +85,15 @@ pub fn regsvr32(host: &ComHost) -> InstallerResult<PathBuf> {
 }
 
 fn run_regsvr32(regsvr32: &Path, args: &[&str], file: &Path) -> InstallerResult<()> {
+    use outto_core::system_program;
     use std::os::windows::process::CommandExt;
     use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 
-    let status = outto_core::system_program::command(regsvr32)?
-        .arg("/s")
-        .args(args)
-        .arg(file)
-        .creation_flags(CREATE_NO_WINDOW)
-        .status()
+    let status = system_program::command(regsvr32)
+        .and_then(|mut command| {
+            command.arg("/s").args(args).arg(file);
+            system_program::run_quietly(command.creation_flags(CREATE_NO_WINDOW))
+        })
         .map_err(|e| InstallerError::ComRegistration {
             file: file.display().to_string(),
             message: format!("failed to run {}: {e}", regsvr32.display()),

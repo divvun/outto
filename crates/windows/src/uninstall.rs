@@ -231,14 +231,16 @@ pub fn uninstall_legacy_inno(
         &format!("Running Inno Setup uninstaller {}", exe.display()),
     );
 
-    let status = outto_core::system_program::command(exe)?
+    let mut uninstaller = outto_core::system_program::command(exe)?;
+    uninstaller
         .args(["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"])
-        .creation_flags(CREATE_NO_WINDOW)
-        .status()
-        .map_err(|e| InstallerError::CommandExec {
+        .creation_flags(CREATE_NO_WINDOW);
+    let status = outto_core::system_program::run_quietly(&mut uninstaller).map_err(|e| {
+        InstallerError::CommandExec {
             command: exe.display().to_string(),
             message: format!("failed to execute: {e}"),
-        })?;
+        }
+    })?;
 
     if !status.success() {
         return Err(InstallerError::CommandExec {

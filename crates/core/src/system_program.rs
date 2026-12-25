@@ -9,7 +9,7 @@
 
 use std::io;
 use std::path::{Component, Path, PathBuf, Prefix};
-use std::process::Command;
+use std::process::{Command, ExitStatus, Stdio};
 
 use windows_sys::Win32::System::SystemInformation::GetSystemWindowsDirectoryW;
 
@@ -73,6 +73,17 @@ fn is_full(path: &Path) -> bool {
             path.components().next(),
             Some(Component::Prefix(prefix)) if !matches!(prefix.kind(), Prefix::DeviceNS(_))
         )
+}
+
+/// Run `command` to its end with no input and nothing to show. Without that a
+/// program gets this one's own handles, and those that Task Scheduler gives an
+/// installer cannot be passed on: Windows then starts nothing, with error 50.
+pub fn run_quietly(command: &mut Command) -> io::Result<ExitStatus> {
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
 }
 
 /// A command that runs `program`, a full path, in System32 unless it is given

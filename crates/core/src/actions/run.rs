@@ -1,5 +1,5 @@
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 use crate::callbacks::{InstallerCallbacks, LogLevel};
 use crate::config::paths::parse_log_arg;
@@ -321,10 +321,17 @@ fn run_as_current_user(cmd: &UninstallHook) -> InstallerResult<Ran> {
             stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
         })
     } else {
-        command.spawn().map_err(|e| InstallerError::CommandExec {
-            command: cmd.command.clone(),
-            message: format!("failed to spawn: {e}"),
-        })?;
+        // Not this process's own handles: on Windows, those that Task Scheduler
+        // gives cannot be passed on.
+        command
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| InstallerError::CommandExec {
+                command: cmd.command.clone(),
+                message: format!("failed to spawn: {e}"),
+            })?;
         Ok(Ran::Spawned)
     }
 }
